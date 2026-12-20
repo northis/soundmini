@@ -1,0 +1,23 @@
+[package]
+name = "soundmini-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+lofty.workspace = true
+image.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+urlencoding.workspace = true
+dotenvy.workspace = true
+soundmini-ytmusic = { path = "../ytmusic" }
+

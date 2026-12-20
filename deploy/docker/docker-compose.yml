@@ -1,0 +1,24 @@
+# Soundmini web player + SQLite index. User data stays on the host:
+# MUSIC_DIR (playlist folders) and DATA_DIR (database, cover cache).
+services:
+  soundmini:
+    image: ghcr.io/northis/soundmini:${SOUNDMINI_TAG:-latest}
+    container_name: soundmini
+    restart: unless-stopped
+    ports:
+      - "${SOUNDSAVE_BIND_ADDR:-0.0.0.0}:${SOUNDSAVE_PORT:-8765}:8765"
+    environment:
+      MUSIC_DIR: /music
+      MAIN_PLAYLIST: "${MAIN_PLAYLIST-Main}"
+      DATA_DIR: /app/data
+      PLAYLIST_URL: "${PLAYLIST_URL:-}"
+      YANDEX_TOKEN: "${YANDEX_TOKEN:-}"
+      API_KEY: "${API_KEY:-}"
+      MAX_DOWNLOADS: "${MAX_DOWNLOADS:-20}"
+      SOUNDSAVE_DELAY: "${SOUNDSAVE_DELAY:-1.0}"
+    volumes:
+      - "${MUSIC_DIR:?set MUSIC_DIR in .env to the host music folder}:/music"
+      - "${DATA_DIR:-./data}:/app/data"
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s

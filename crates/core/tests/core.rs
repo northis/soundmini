@@ -1,0 +1,59 @@
+//! Small self-checks for the pure core logic (no network, no audio files).
+
+use soundmini_core::covers::{cover_content_key, playlist_cover_scope, sha256_hex};
+use soundmini_core::md5::md5_hex;
+use soundmini_core::metadata::{etag_for_stat, natural_key, parse_library_filename, track_number};
+use soundmini_core::sync::sanitize_component;
+
+#[test]
+fn sha256_and_md5_match_known_vectors() {
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(md5_hex(b"", b"", b""), "d41d8cd98f00b204e9800998ecf8427e");
+}
+
+#[test]
+fn cover_keys_are_stable() {
+    let scope = playlist_cover_scope("Library");
+    assert_eq!(scope.len(), 12);
+    let hash = sha256_hex(b"cover");
+    let key = cover_content_key(&scope, &hash);
+    assert_eq!(key, format!("p{scope}-{}", &hash[..24]));
+}
+
+#[test]
+fn natural_sort_puts_02_before_10() {
+    assert!(natural_key("02. Artist - A.mp3") < natural_key("10. Artist - B.mp3"));
+    assert!(natural_key("Track 2") < natural_key("Track 10"));
+}
+
+#[test]
+fn track_number_uses_the_leading_digits() {
+    assert_eq!(track_number("1719. Adele - Skyfall.mp3"), Some(1719));
+    assert_eq!(track_number("0007 - A - B.mp3"), Some(7));
+    assert_eq!(track_number("Artist - Title.mp3"), None);
+}
+
+#[test]
+fn filename_parser_splits_artist_and_title() {
+    let (number, artist, title) = parse_library_filename("0007. Rammstein - Sonne (Remix).mp3");
+    assert_eq!(number, Some(7));
+    assert_eq!(artist, "Rammstein");
+    assert_eq!(title, "Sonne (Remix)");
+}
+
+#[test]
+fn etag_changes_with_size_and_mtime() {
+    assert_ne!(etag_for_stat(1, 2), etag_for_stat(1, 3));
+}
+
+#[test]
+fn filename_sanitizer_replaces_illegal_characters() {
+    assert_eq!(sanitize_component("AC/DC: Back?"), "AC-DC- Back-");
+}

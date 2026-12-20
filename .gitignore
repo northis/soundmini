@@ -1,0 +1,8 @@
+/target
+/data
+/.soundsave
+/backup
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/dist

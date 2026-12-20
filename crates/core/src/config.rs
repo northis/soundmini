@@ -1,0 +1,215 @@
+//! Application configuration loaded from environment variables and `.env`.
+
+use anyhow::{bail, Result};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub yandex_token: Option<String>,
+    pub playlist_url: Option<String>,
+    pub target_dir: PathBuf,
+    pub music_dir: PathBuf,
+    pub main_playlist: Option<String>,
+    pub music_dir_configured: bool,
+    pub data_dir: Option<PathBuf>,
+    pub backup_dir: PathBuf,
+    pub web_host: String,
+    pub web_port: u16,
+    pub max_downloads: usize,
+    pub min_score: f64,
+    pub duration_tolerance: f64,
+    pub delay: f64,
+    pub discogs_token: Option<String>,
+    pub discogs_delay: f64,
+    pub yt_base: String,
+}
+
+pub fn env_file_path(env_file: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = env_file {
+        return Some(path.to_path_buf());
+    }
+    let cwd = std::env::current_dir().ok()?.join(".env");
+    if cwd.is_file() {
+        return Some(cwd);
+    }
+    // Look next to the executable as well (the server runs from a container or target dir).
+    let beside = std::env::current_exe().ok()?.parent()?.join(".env");
+    if beside.is_file() {
+        return Some(beside);
+    }
+    let parent = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .parent()?
+        .join(".env");
+    if parent.is_file() {
+        return Some(parent);
+    }
+    None
+}
+
+pub fn load_env(env_file: Option<&Path>) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    if let Some(path) = env_file_path(env_file) {
+        if let Ok(iter) = dotenvy::from_path_iter(&path) {
+            for (k, v) in iter.flatten() {
+                // Keep quotes that survive an inner pair (dotenv leaves "'...'" untouched).
+                map.insert(k, v);
+            }
+        }
+    }
+    for (k, v) in std::env::vars() {
+        map.entry(k).or_insert(v);
+    }
+    map
+}
+
+fn get(map: &HashMap<String, String>, name: &str) -> Option<String> {
+    map.get(name)
+        .map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_int(name: &str, raw: Option<String>, default: i64, minimum: i64) -> Result<i64> {
+    let Some(raw) = raw else { return Ok(default) };
+    let value: i64 = raw
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{name} must be an integer, got {raw:?}"))?;
+    if value < minimum {
+        bail!("{name} must be >= {minimum}, got {value}");
+    }
+    Ok(value)
+}
+
+fn parse_float(name: &str, raw: Option<String>, default: f64, minimum: f64) -> Result<f64> {
+    let Some(raw) = raw else { return Ok(default) };
+    let value: f64 = raw
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{name} must be a number, got {raw:?}"))?;
+    if value < minimum {
+        bail!("{name} must be >= {minimum}, got {value}");
+    }
+    Ok(value)
+}
+
+fn expand_user(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        let home = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        return home.join(rest);
+    }
+    PathBuf::from(path)
+}
+
+impl Config {
+    pub fn load(env_file: Option<&Path>, validate_target: bool) -> Result<Config> {
+        let map = load_env(env_file);
+        let music_raw = get(&map, "MUSIC_DIR");
+        let target_raw = get(&map, "TARGET_DIR");
+        let main_playlist = get(&map, "MAIN_PLAYLIST");
+
+        if let Some(name) = &main_playlist {
+            let bad = name.contains(['/', '\\']) || name == "." || name == "..";
+            if bad {
+                bail!("MAIN_PLAYLIST must be a single folder name, got {name:?}");
+            }
+        }
+
+        let music_dir = music_raw.as_deref().map(expand_user);
+        let target_dir = if let Some(raw) = &target_raw {
+            expand_user(raw)
+        } else if let Some(music) = &music_dir {
+            match &main_playlist {
+                Some(name) => music.join(name),
+                None => music.clone(),
+            }
+        } else {
+            bail!("TARGET_DIR or MUSIC_DIR is not set");
+        };
+        let music_dir = music_dir.unwrap_or_else(|| target_dir.clone());
+
+        if validate_target && music_raw.is_some() && target_raw.is_some() {
+            let music = music_dir
+                .canonicalize()
+                .unwrap_or_else(|_| music_dir.clone());
+            let target = target_dir
+                .canonicalize()
+                .unwrap_or_else(|_| target_dir.clone());
+            if !target.starts_with(&music) {
+                bail!(
+                    "TARGET_DIR must be inside MUSIC_DIR: {} is not under {}",
+                    target_dir.display(),
+                    music_dir.display()
+                );
+            }
+        }
+
+        let data_dir = get(&map, "DATA_DIR").map(|raw| expand_user(&raw));
+        let backup_dir = get(&map, "BACKUP_DIR")
+            .map(|raw| expand_user(&raw))
+            .unwrap_or_else(|| PathBuf::from("backup"));
+
+        let web_port = parse_int("SOUNDSAVE_PORT", get(&map, "SOUNDSAVE_PORT"), 8765, 1)? as u16;
+        let max_downloads = parse_int(
+            "MAX_DOWNLOADS",
+            get(&map, "MAX_DOWNLOADS").or_else(|| get(&map, "SOUNDSAVE_MAX_DOWNLOADS")),
+            20,
+            1,
+        )? as usize;
+        let min_score = parse_float(
+            "SOUNDSAVE_MIN_SCORE",
+            get(&map, "SOUNDSAVE_MIN_SCORE"),
+            0.85,
+            0.0,
+        )?;
+        if min_score > 1.0 {
+            bail!("SOUNDSAVE_MIN_SCORE must be <= 1.0, got {min_score}");
+        }
+        let duration_tolerance = parse_float(
+            "SOUNDSAVE_DURATION_TOLERANCE",
+            get(&map, "SOUNDSAVE_DURATION_TOLERANCE"),
+            5.0,
+            0.1,
+        )?;
+        let delay = parse_float("SOUNDSAVE_DELAY", get(&map, "SOUNDSAVE_DELAY"), 1.0, 0.0)?;
+        let discogs_delay = parse_float("DISCOGS_DELAY", get(&map, "DISCOGS_DELAY"), 2.0, 1.0)?;
+
+        let yandex_token = get(&map, "YANDEX_TOKEN").or_else(|| get(&map, "API_KEY"));
+        let web_host = get(&map, "SOUNDSAVE_HOST").unwrap_or_else(|| "127.0.0.1".to_string());
+        let yt_base = get(&map, "SOUNDSAVE_YT_BASE")
+            .unwrap_or_else(|| "https://music.youtube.com".to_string());
+
+        Ok(Config {
+            yandex_token,
+            playlist_url: get(&map, "PLAYLIST_URL"),
+            target_dir,
+            music_dir,
+            main_playlist,
+            music_dir_configured: music_raw.is_some(),
+            data_dir,
+            backup_dir,
+            web_host,
+            web_port,
+            max_downloads,
+            min_score,
+            duration_tolerance,
+            delay,
+            discogs_token: get(&map, "DISCOGS_TOKEN"),
+            discogs_delay,
+            yt_base,
+        })
+    }
+
+    pub fn require_yandex(&self) -> Result<(String, String)> {
+        let Some(token) = self.yandex_token.clone() else {
+            bail!("YANDEX_TOKEN (or API_KEY) is not set");
+        };
+        let Some(url) = self.playlist_url.clone() else {
+            bail!("PLAYLIST_URL is not set");
+        };
+        Ok((token, url))
+    }
+}

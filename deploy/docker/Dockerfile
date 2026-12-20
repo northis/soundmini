@@ -1,0 +1,32 @@
+# Soundmini web server image: a static binary and the PWA shell, no Python.
+FROM rust:1-bookworm AS builder
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY static ./static
+RUN cargo build --release -p soundmini-server
+
+FROM debian:bookworm-slim
+
+ARG SOUNDSAVE_COMMIT=""
+ARG SOUNDSAVE_VERSION=""
+ARG SOUNDSAVE_COMMIT_DATE=""
+ARG SOUNDSAVE_CREATED=""
+ENV SOUNDSAVE_COMMIT=${SOUNDSAVE_COMMIT} \
+    SOUNDSAVE_VERSION=${SOUNDSAVE_VERSION} \
+    SOUNDSAVE_COMMIT_DATE=${SOUNDSAVE_COMMIT_DATE} \
+    SOUNDSAVE_CREATED=${SOUNDSAVE_CREATED}
+
+WORKDIR /app
+COPY --from=builder /src/target/release/soundmini-server /app/soundmini-server
+COPY static /app/static
+
+RUN mkdir -p /music /app/data
+EXPOSE 8765
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD /app/soundmini-server --healthcheck >/dev/null 2>&1 || exit 1
+
+STOPSIGNAL SIGTERM
+CMD ["/app/soundmini-server"]

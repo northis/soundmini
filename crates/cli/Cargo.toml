@@ -1,0 +1,18 @@
+[package]
+name = "soundmini"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "soundmini"
+path = "src/main.rs"
+
+[dependencies]
+soundmini-core = { path = "../core" }
+soundmini-ytmusic = { path = "../ytmusic" }
+clap = { version = "4", features = ["derive"] }
+tokio.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
