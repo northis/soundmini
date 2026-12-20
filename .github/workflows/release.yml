@@ -80,6 +80,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -90,8 +94,10 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          git tag -a "$TAG" -m "$TAG"
-          git push origin "$TAG"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag -a "$TAG" -m "$TAG"
+            git push origin "$TAG"
+          fi
           if [ -f RELEASE_NOTES.md ]; then
             gh release create "$TAG" --title "$TAG" --notes-file RELEASE_NOTES.md dist/*
           else
