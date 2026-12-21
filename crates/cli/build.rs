@@ -7,6 +7,14 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/soundmini.ico");
     println!("cargo:rerun-if-env-changed=SOUNDMINI_COMMIT");
     println!("cargo:rerun-if-env-changed=SOUNDMINI_VERSION");
+    // Always expose the version, Windows or not (the binary needs it at compile time).
+    let version_for_env = std::env::var("SOUNDMINI_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string())
+        });
+    println!("cargo:rustc-env=SOUNDMINI_VERSION={version_for_env}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
