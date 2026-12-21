@@ -526,7 +526,7 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
         } => {
             let config = Config::load(Some(env_file), true)?;
             let music = music_dir.unwrap_or_else(|| config.music_dir.clone());
-            let mut backup = backup_dir.unwrap_or_else(|| config.backup_dir.clone());
+            let backup = backup_dir.unwrap_or_else(|| config.backup_dir.clone());
             if backup.as_os_str().is_empty() {
                 bail!("BACKUP_DIR is not set in the configuration");
             }
