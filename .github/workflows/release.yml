@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +36,7 @@ jobs:
             tag="v${major}.${minor}.${patch}"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "next tag: $tag"
 
   build:
@@ -61,10 +63,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace
+      - name: Bump version for the build
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i -E "s/^version = \".*\"/version = \"${{ needs.version.outputs.version }}\"/" Cargo.toml
+          grep -n '^version' Cargo.toml | head -n 1
       - name: Build
         shell: bash
         env:
           SOUNDMINI_COMMIT: ${{ github.sha }}
+          SOUNDMINI_VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           cargo build --release --target "${{ matrix.target }}" -p soundmini

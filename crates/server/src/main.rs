@@ -877,7 +877,7 @@ async fn fallback() -> Response {
     error_response(StatusCode::NOT_FOUND, "Not found")
 }
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("CARGO_PKG_SVERSION");
 pub const COMMIT: &str = env!("CARGO_PKG_COMMIT");
 
 pub fn print_version() {

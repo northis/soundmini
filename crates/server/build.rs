@@ -1,4 +1,6 @@
-//! Expose the build commit to the server binary (SOUNDSAVE_COMMIT or git).
+//! Expose the build version and commit to the server binary.
+//! Version: SOUNDSAVE_VERSION or the cargo package version.
+//! Commit: SOUNDSAVE_COMMIT or the git HEAD.
 
 fn main() {
     let commit = std::env::var("SOUNDSAVE_COMMIT")
@@ -7,7 +9,15 @@ fn main() {
         .or_else(git_head)
         .unwrap_or_else(|| "dev".to_string());
     println!("cargo:rustc-env=CARGO_PKG_COMMIT={commit}");
+    let version = std::env::var("SOUNDSAVE_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| {
+            std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "dev".to_string())
+        });
+    println!("cargo:rustc-env=CARGO_PKG_SVERSION={version}");
     println!("cargo:rerun-if-env-changed=SOUNDSAVE_COMMIT");
+    println!("cargo:rerun-if-env-changed=SOUNDSAVE_VERSION");
 }
 
 fn git_head() -> Option<String> {

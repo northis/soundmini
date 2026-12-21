@@ -20,14 +20,16 @@ mod win;
 #[path = "win_stub.rs"]
 mod win;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The built version. CI sets SOUNDMINI_VERSION from the release tag, so the
+/// binary reports the tag version even when Cargo.toml still holds the dev one.
+pub const VERSION: &str = env!("SOUNDMINI_VERSION");
 pub const COMMIT: &str = match option_env!("SOUNDMINI_COMMIT") {
     Some(c) => c,
     None => "dev",
 };
 
 #[derive(Parser)]
-#[command(name = "soundmini", version, about = "Soundmini library utility")]
+#[command(name = "soundmini", version = VERSION, about = "Soundmini library utility")]
 struct Cli {
     #[arg(long, global = true)]
     env_file: Option<PathBuf>,
