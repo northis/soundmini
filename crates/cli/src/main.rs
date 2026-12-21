@@ -526,7 +526,10 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
         } => {
             let config = Config::load(Some(env_file), true)?;
             let music = music_dir.unwrap_or_else(|| config.music_dir.clone());
-            let backup = backup_dir.unwrap_or_else(|| config.backup_dir.clone());
+            let mut backup = backup_dir.unwrap_or_else(|| config.backup_dir.clone());
+            if backup.as_os_str().is_empty() {
+                bail!("BACKUP_DIR is not set in the configuration");
+            }
             if !music.is_absolute() {
                 bail!("--music-dir must be an absolute path: {}", music.display());
             }
@@ -554,8 +557,11 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
             port,
             quiet,
         } => {
-            let cwd = std::env::current_dir()?;
-            update::run_update(&cwd, env_file, &branch, rollback, force, port, quiet).await?;
+            let env_file = env_file.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                update::run_update(&env_file, &branch, rollback, force, port, quiet)
+            })
+            .await??;
         }
         Command::Library => {
             let config = Config::load(Some(env_file), true)?;

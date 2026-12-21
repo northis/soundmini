@@ -170,16 +170,20 @@ impl Config {
         }
 
         let data_dir = get(&map, "DATA_DIR").map(|raw| expand_user(&raw));
+        // BACKUP_DIR is optional here: only `backup` needs it and it checks the value itself.
         let backup_dir = match get(&map, "BACKUP_DIR") {
-            Some(raw) => expand_user(&raw),
-            None => bail!("BACKUP_DIR is not set"),
+            Some(raw) => {
+                let path = expand_user(&raw);
+                if !path.is_absolute() {
+                    bail!(
+                        "BACKUP_DIR must be an absolute path, got {}",
+                        path.display()
+                    );
+                }
+                path
+            }
+            None => PathBuf::new(),
         };
-        if !backup_dir.is_absolute() {
-            bail!(
-                "BACKUP_DIR must be an absolute path, got {}",
-                backup_dir.display()
-            );
-        }
 
         let web_port = parse_int("SOUNDSAVE_PORT", get(&map, "SOUNDSAVE_PORT"), 8765, 1)? as u16;
         let max_downloads = parse_int(

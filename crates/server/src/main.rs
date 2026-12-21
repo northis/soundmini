@@ -905,7 +905,7 @@ async fn main() -> Result<()> {
             .unwrap_or(false);
         std::process::exit(if ok { 0 } else { 1 });
     }
-    let config = Config::load(None, false)?;
+    let config = Config::load(None, true)?;
     let settings = WebSettings::from_config(&config)?;
     settings.ensure()?;
     let store = LibraryStore::new(settings.db_path());

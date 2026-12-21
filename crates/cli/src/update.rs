@@ -225,22 +225,20 @@ fn self_replace(download: &Path) -> Result<()> {
     let current = std::env::current_exe()?;
     let tmp = current.with_extension("exe.tmp");
     std::fs::copy(download, &tmp)?;
-    // A running exe cannot replace itself: spawn a tiny cmd that waits for us.
+    // A running exe cannot replace itself: start a cmd that waits for us to exit.
     let script = format!(
         "ping -n 2 127.0.0.1 >nul & move /y \"{}\" \"{}\"",
         tmp.display(),
         current.display()
     );
-    let status = std::process::Command::new("cmd")
+    std::process::Command::new("cmd")
         .args(["/C", &script])
-        .status()?;
-    if !status.success() {
-        bail!("failed to replace {}", current.display());
-    }
+        .spawn()?;
+    eprintln!("Updated soundmini; restart the command to use the new version.");
     Ok(())
 }
 
-async fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
+fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     let current_version = crate::VERSION;
     let target_version = tag.trim_start_matches('v');
     if target_version == current_version && !std::env::var("SOUNDMINI_FORCE").is_ok() {
@@ -252,8 +250,10 @@ async fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool>
     if !quiet {
         eprintln!("Downloading soundmini {target_version}...");
     }
-    let client = reqwest::Client::builder().user_agent("soundmini").build()?;
-    let bytes = client.get(asset_url).send().await?.bytes().await?;
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("soundmini")
+        .build()?;
+    let bytes = client.get(asset_url).send()?.bytes()?;
     let cache_dir = compose_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
     let download = cache_dir.join(format!("soundmini-{target_version}.exe"));
@@ -293,8 +293,11 @@ fn restore_previous(compose: &Path, port: u16) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_update(
-    _cwd: &Path,
+fn find_docker() -> Option<std::path::PathBuf> {
+    crate::find_in_path("docker")
+}
+
+pub fn run_update(
     env_file: &Path,
     _branch: &str,
     rollback: bool,
@@ -304,7 +307,7 @@ pub async fn run_update(
 ) -> Result<()> {
     let config = read_config(env_file);
     let port = if port == 8765 { config.web_port } else { port };
-    if crate::find_in_path("docker").is_none() {
+    if find_docker().is_none() {
         bail!("docker was not found in PATH");
     }
     let (ok, _) = docker(&["info"], true)?;
@@ -321,7 +324,7 @@ pub async fn run_update(
     let Some((tag, asset)) = latest_release() else {
         bail!("cannot reach GitHub Releases");
     };
-    let updated = update_utility(&tag, &asset, quiet).await?;
+    let updated = update_utility(&tag, &asset, quiet)?;
     let map = env_values(env_file);
     if let Some(current_tag) = map.get("SOUNDMINI_TAG") {
         if current_tag.trim() == tag || current_tag.trim() == tag.trim_start_matches('v') {
