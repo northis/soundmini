@@ -15,6 +15,9 @@ mod install;
 mod update;
 #[cfg(windows)]
 mod win;
+#[cfg(not(windows))]
+#[path = "win_stub.rs"]
+mod win;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = match option_env!("SOUNDMINI_COMMIT") {
