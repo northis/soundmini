@@ -1,4 +1,5 @@
 //! Host utility for the Soundmini library: sync, scan, playlist download, install, update.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
