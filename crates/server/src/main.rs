@@ -291,8 +291,11 @@ async fn version() -> Json<Value> {
     let version = env_or_builtin("SOUNDSAVE_VERSION", env!("CARGO_PKG_VERSION"));
     let commit = env_or_builtin("SOUNDSAVE_COMMIT", env!("CARGO_PKG_COMMIT"));
     let short: String = commit.chars().take(7).collect();
+    // The repo baked in at build time is the fork that built this binary.
     let repo_url = std::env::var("SOUNDSAVE_REPO_URL")
-        .unwrap_or_else(|_| "https://github.com/northis/soundmini".to_string());
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("https://github.com/{}", env!("CARGO_PKG_REPO")));
     let repo_url = repo_url.trim_end_matches('/').to_string();
     Json(json!({
         "version": version,
@@ -885,7 +888,7 @@ pub fn print_version() {
     let commit = env_or_builtin("SOUNDSAVE_COMMIT", COMMIT);
     println!("soundmini-server {version} ({commit})");
     println!("description: Soundmini web player and API for a local music library");
-    println!("source: https://github.com/northis/soundmini");
+    println!("source: https://github.com/{}", env!("CARGO_PKG_REPO"));
 }
 
 #[tokio::main]

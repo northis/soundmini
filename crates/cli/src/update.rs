@@ -5,8 +5,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const REPO: &str = "northis/soundmini";
-const IMAGE: &str = "ghcr.io/northis/soundmini";
+/// The repository the binary was built from (CI sets it; a fork updates from itself).
+const BUILT_REPO: &str = env!("SOUNDMINI_REPO");
+
+fn repo() -> String {
+    std::env::var("SOUNDMINI_REPO")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| BUILT_REPO.to_string())
+}
+
+fn image() -> String {
+    let image = std::env::var("SOUNDMINI_IMAGE")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("ghcr.io/{}", repo()));
+    image.to_lowercase()
+}
 const ASSET: &str = "soundmini-x86_64-pc-windows-msvc.exe";
 const COMPOSE_TEMPLATE: &str = include_str!("../../../deploy/docker/compose.template.yml");
 
@@ -189,7 +204,7 @@ pub fn container_status() -> Option<String> {
 
 /// Latest release tag and asset URL from GitHub (works without repository).
 pub fn latest_release() -> Option<(String, String)> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo());
     let client = reqwest::blocking::Client::builder()
         .user_agent("soundmini")
         .timeout(Duration::from_secs(10))
@@ -213,7 +228,7 @@ pub async fn check_latest_version() -> Option<String> {
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo());
     let value: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
     value
         .get("tag_name")
@@ -267,7 +282,10 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
 
 fn restore_previous(compose: &Path, port: u16) -> Result<()> {
     eprintln!("warning: restoring the previous image");
-    let (ok, _) = docker(&["image", "inspect", &format!("{IMAGE}:previous")], true)?;
+    let (ok, _) = docker(
+        &["image", "inspect", &format!("{}:previous", image())],
+        true,
+    )?;
     if !ok {
         bail!("cannot roll back: no previous image tag");
     }
@@ -275,15 +293,17 @@ fn restore_previous(compose: &Path, port: u16) -> Result<()> {
         &[
             "image",
             "tag",
-            &format!("{IMAGE}:previous"),
-            &format!("{IMAGE}:latest"),
+            &format!("{}:previous", image()),
+            &format!("{}:latest", image()),
         ],
         true,
     )?;
     let _ = ok;
     // Replace the image tag in the rendered compose file and start it again.
-    let rendered = std::fs::read_to_string(compose)?
-        .replace(&format!("{IMAGE}:latest"), &format!("{IMAGE}:previous"));
+    let rendered = std::fs::read_to_string(compose)?.replace(
+        &format!("{}:latest", image()),
+        &format!("{}:previous", image()),
+    );
     std::fs::write(compose, rendered)?;
     let (ok, _) = compose_up(compose, false)?;
     if !ok || !wait_ready(port, "") {
@@ -336,20 +356,20 @@ pub fn run_update(
     rendered_env.insert("SOUNDMINI_TAG".to_string(), tag.clone());
     let compose_file = render_compose_with(env_file, &rendered_env)?;
     if !quiet {
-        eprintln!("Pulling {IMAGE}:{tag}...");
+        eprintln!("Pulling {}:{tag}...", image());
     }
     let _ = docker(
         &[
             "image",
             "tag",
-            &format!("{IMAGE}:latest"),
-            &format!("{IMAGE}:previous"),
+            &format!("{}:latest", image()),
+            &format!("{}:previous", image()),
         ],
         true,
     );
-    let (ok, _) = docker(&["pull", &format!("{IMAGE}:{tag}")], false)?;
+    let (ok, _) = docker(&["pull", &format!("{}:{tag}", image())], false)?;
     if !ok {
-        bail!("docker pull failed for {IMAGE}:{tag}");
+        bail!("docker pull failed for {}:{tag}", image());
     }
     if !quiet {
         eprintln!("Recreating the service container...");
@@ -401,7 +421,7 @@ fn render_compose_with(
         data
     };
     let text = COMPOSE_TEMPLATE
-        .replace("{{IMAGE}}", IMAGE)
+        .replace("{{IMAGE}}", &image())
         .replace("{{TAG}}", &get("SOUNDMINI_TAG", "latest"))
         .replace("{{BIND}}", &get("SOUNDSAVE_BIND_ADDR", "0.0.0.0"))
         .replace("{{PORT}}", &get("SOUNDSAVE_PORT", "8765"))

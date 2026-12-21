@@ -18,6 +18,18 @@ fn main() {
     println!("cargo:rustc-env=CARGO_PKG_SVERSION={version}");
     println!("cargo:rerun-if-env-changed=SOUNDSAVE_COMMIT");
     println!("cargo:rerun-if-env-changed=SOUNDSAVE_VERSION");
+    let repo = std::env::var("SOUNDSAVE_REPO")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .or_else(|| {
+            std::env::var("GITHUB_REPOSITORY")
+                .ok()
+                .filter(|r| !r.is_empty())
+        })
+        .unwrap_or_else(|| "northis/soundmini".to_string());
+    println!("cargo:rustc-env=CARGO_PKG_REPO={repo}");
+    println!("cargo:rerun-if-env-changed=SOUNDSAVE_REPO");
+    println!("cargo:rerun-if-env-changed=GITHUB_REPOSITORY");
 }
 
 fn git_head() -> Option<String> {

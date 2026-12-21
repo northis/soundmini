@@ -6,7 +6,9 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY static ./static
 ARG SOUNDSAVE_COMMIT=""
-ENV SOUNDSAVE_COMMIT=${SOUNDSAVE_COMMIT}
+ARG SOUNDSAVE_REPO=""
+ENV SOUNDSAVE_COMMIT=${SOUNDSAVE_COMMIT} \
+    SOUNDSAVE_REPO=${SOUNDSAVE_REPO}
 RUN cargo build --release -p soundmini-server
 
 FROM debian:bookworm-slim
