@@ -103,12 +103,18 @@ pub fn reveal_secret(value: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&plain).to_string())
 }
 
+#[cfg(windows)]
 pub fn detect_mode(env_file: &Path) -> Mode {
     if let Some((dir, mode, _)) = crate::install::find_install() {
         if dir.join(".env").canonicalize().ok() == env_file.canonicalize().ok() {
             return mode;
         }
     }
+    Mode::User
+}
+
+#[cfg(not(windows))]
+pub fn detect_mode(_env_file: &Path) -> Mode {
     Mode::User
 }
 
@@ -432,6 +438,7 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
     }
     write_env_file(env_file, &map)?;
     eprintln!("Configuration saved to {}.", env_file.display());
+    #[cfg(windows)]
     if !options.yes && ask_yes_default_no("Create missing directories now?")? {
         let _ = crate::install::ensure_config_dirs(env_file);
     }
@@ -452,6 +459,7 @@ pub fn resolve_env_file(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
     }
+    #[cfg(windows)]
     if let Some((dir, mode, value)) = crate::install::find_install() {
         if let Some(env_file) = value.get("env_file").and_then(|v| v.as_str()) {
             let path = PathBuf::from(env_file);
@@ -467,6 +475,13 @@ pub fn resolve_env_file(explicit: Option<&Path>) -> PathBuf {
             if path.is_file() {
                 return path;
             }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let cwd = std::env::current_dir().unwrap_or_default().join(".env");
+        if cwd.is_file() {
+            return cwd;
         }
     }
     crate::install::default_env_file()

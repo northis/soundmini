@@ -11,8 +11,10 @@ use soundmini_core::ytmusic::{which, YtSearch};
 use std::path::PathBuf;
 
 mod init;
+#[cfg(windows)]
 mod install;
 mod update;
+#[cfg(windows)]
 mod win;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -207,10 +209,13 @@ fn tool_status() -> Vec<(String, bool)> {
 
 fn print_status() {
     println!("Soundmini {VERSION} ({COMMIT})");
+    #[cfg(windows)]
     match install::find_install() {
         Some((dir, mode, _)) => println!("Installed: {} ({})", dir.display(), mode.as_str()),
         None => println!("Not installed (portable run)"),
     }
+    #[cfg(not(windows))]
+    println!("Portable run (install/uninstall are Windows-only)");
     for (tool, ok) in tool_status() {
         println!("{tool}: {}", if ok { "available" } else { "NOT FOUND" });
     }
@@ -222,11 +227,14 @@ fn print_status() {
 
 fn finish_interactive() {
     // Double-clicked from Explorer: keep the window so the user can read it.
+    #[cfg(windows)]
     if win::console_is_own() {
         eprintln!();
         eprintln!("Press Enter to exit...");
         let _ = win::read_plain_line();
     }
+    #[cfg(not(windows))]
+    let _ = ();
 }
 
 #[tokio::main]
