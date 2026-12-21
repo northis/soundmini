@@ -2,6 +2,7 @@
 
 use anyhow::{bail, Result};
 use std::ffi::c_void;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
 pub fn wide(s: &str) -> Vec<u16> {

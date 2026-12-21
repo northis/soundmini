@@ -11,7 +11,6 @@ use soundmini_core::ytmusic::{which, YtSearch};
 use std::path::PathBuf;
 
 mod init;
-#[cfg(windows)]
 mod install;
 mod update;
 #[cfg(windows)]

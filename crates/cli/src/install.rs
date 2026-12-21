@@ -1,5 +1,6 @@
 //! Installation, uninstallation, marker and paths.
 
+#[cfg(windows)]
 use crate::win;
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -100,6 +101,7 @@ pub fn exe_path() -> Result<PathBuf> {
 }
 
 /// Locate the install marker next to the running exe, or via the registry.
+#[cfg(windows)]
 pub fn find_install() -> Option<(PathBuf, Mode, Value)> {
     let exe = exe_path().ok()?;
     let beside = exe.parent()?.to_path_buf();
@@ -132,6 +134,7 @@ pub fn find_install() -> Option<(PathBuf, Mode, Value)> {
     None
 }
 
+#[cfg(windows)]
 pub fn marker_write(dir: &Path, mode: &Mode, version: &str, env_file: &Path) -> Result<()> {
     let value = serde_json::json!({
         "installed_at": chrono::Utc::now().to_rfc3339(),
@@ -147,6 +150,7 @@ pub fn marker_write(dir: &Path, mode: &Mode, version: &str, env_file: &Path) -> 
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn write_install_registry(mode: &Mode, dir: &Path, version: &str, exe: &Path) -> Result<()> {
     win::reg_set(
         mode.root(),
@@ -203,6 +207,7 @@ pub fn below_size(exe: &Path) -> u64 {
     std::fs::metadata(exe).map(|m| m.len() / 1024).unwrap_or(0)
 }
 
+#[cfg(windows)]
 pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) -> Result<()> {
     let group = mode.start_menu_dir()?;
     std::fs::create_dir_all(&group)?;
@@ -227,6 +232,7 @@ pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn remove_shortcuts(mode: &Mode) -> Result<()> {
     let group = mode.start_menu_dir()?;
     let _ = std::fs::remove_dir_all(&group);
@@ -266,6 +272,7 @@ pub fn ensure_config_dirs(env_file: &Path) -> Result<Vec<PathBuf>> {
 }
 
 #[allow(dead_code)]
+#[cfg(windows)]
 pub struct InstallOptions {
     pub all_users: bool,
     pub dir: Option<PathBuf>,
@@ -276,6 +283,7 @@ pub struct InstallOptions {
     pub env_file: Option<PathBuf>,
 }
 
+#[cfg(windows)]
 pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
     let mode = Mode::from_all_users(options.all_users);
     if options.all_users && !win::is_elevated() {
@@ -351,6 +359,7 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool) -> Result<()> {
     let Some((dir, mode, _value)) = find_install() else {
         if !quiet {
@@ -442,4 +451,40 @@ pub fn default_env_file() -> PathBuf {
 
 pub fn installed_config_path(mode: &Mode) -> Result<PathBuf> {
     Ok(mode.config_dir()?.join(".env"))
+}
+
+#[cfg(not(windows))]
+pub struct InstallOptions {
+    pub all_users: bool,
+    pub dir: Option<PathBuf>,
+    pub no_shortcuts: bool,
+    pub no_add_path: bool,
+    pub quiet: bool,
+    pub yes: bool,
+    pub env_file: Option<PathBuf>,
+}
+
+#[cfg(not(windows))]
+pub fn run_install(_options: InstallOptions, _version: &str) -> Result<()> {
+    bail!("install is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+pub fn run_uninstall(
+    _all_users: bool,
+    _all_settings: bool,
+    _quiet: bool,
+    _yes: bool,
+) -> Result<()> {
+    bail!("uninstall is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+pub fn find_install() -> Option<(PathBuf, Mode, serde_json::Value)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn installed_config_path(_mode: &Mode) -> Result<PathBuf> {
+    Ok(PathBuf::from(".env"))
 }
