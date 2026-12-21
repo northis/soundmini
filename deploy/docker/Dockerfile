@@ -5,6 +5,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY static ./static
+ARG SOUNDSAVE_COMMIT=""
+ENV SOUNDSAVE_COMMIT=${SOUNDSAVE_COMMIT}
 RUN cargo build --release -p soundmini-server
 
 FROM debian:bookworm-slim
@@ -22,7 +24,10 @@ WORKDIR /app
 COPY --from=builder /src/target/release/soundmini-server /app/soundmini-server
 COPY static /app/static
 
-RUN mkdir -p /music /app/data
+RUN mkdir -p /music /app/data \
+    && printf 'VERSION=%s\nCOMMIT=%s\nDATE=%s\nDESCRIPTION=Soundmini web player and API\n' \
+       "${SOUNDSAVE_VERSION:-dev}" "${SOUNDSAVE_COMMIT:-dev}" "${SOUNDSAVE_COMMIT_DATE:-}" \
+       > /etc/soundmini-release
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
@@ -30,3 +35,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
 
 STOPSIGNAL SIGTERM
 CMD ["/app/soundmini-server"]
+
+LABEL org.opencontainers.image.title="Soundmini Server" \
+      org.opencontainers.image.description="Soundmini web player and API for a local music library" \
+      org.opencontainers.image.source="https://github.com/northis/soundmini" \
+      org.opencontainers.image.revision="${SOUNDSAVE_COMMIT}" \
+      org.opencontainers.image.version="${SOUNDSAVE_VERSION}" \
+      org.opencontainers.image.created="${SOUNDSAVE_CREATED}"

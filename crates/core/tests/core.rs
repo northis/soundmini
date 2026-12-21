@@ -57,3 +57,19 @@ fn etag_changes_with_size_and_mtime() {
 fn filename_sanitizer_replaces_illegal_characters() {
     assert_eq!(sanitize_component("AC/DC: Back?"), "AC-DC- Back-");
 }
+
+#[test]
+fn backup_writes_stored_zip() {
+    let dir = std::env::temp_dir().join(format!("soundmini-backup-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let music = dir.join("music");
+    std::fs::create_dir_all(music.join("Main")).unwrap();
+    std::fs::write(music.join("Main").join("a.mp3"), b"abc").unwrap();
+    let backup = dir.join("bk");
+    let outcome = soundmini_core::backup::run_backup(&music, &backup, Some("2020-01-01")).unwrap();
+    let archive = outcome.archive.expect("archive");
+    let bytes = std::fs::read(&archive).unwrap();
+    assert_eq!(&bytes[..4], &[0x50, 0x4b, 0x03, 0x04]);
+    assert!(bytes.windows(10).any(|w| w == b"Main/a.mp3"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

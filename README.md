@@ -3,9 +3,9 @@
 Host utility and web server for a local music library.
 
 - `soundmini` — Windows host utility: Yandex Music sync, YouTube Music
-  playlist download, tag fill, library scan, database snapshot, host update.
+  playlist download, tags, scan, backup, install/uninstall, update.
 - `soundmini-server` — web player API and PWA shell for the Docker image.
-- The SQLite library index schema is the same as in Soundsave (`DATA_DIR/library.sqlite3`).
+- SQLite index schema matches Soundsave (`DATA_DIR/library.sqlite3`).
 
 ## Build
 
@@ -14,21 +14,61 @@ cargo build --workspace --release
 cargo test --workspace
 ```
 
-## Host commands
+## Install
 
 ```bash
-soundmini --env-file .env sync [--dry-run] [--limit N]
+soundmini install                  # %LOCALAPPDATA%\Programs\Soundmini, user PATH
+soundmini install --allusers       # %ProgramFiles%\Soundmini, UAC, machine PATH
+soundmini install --dir D:\Apps\Soundmini
+soundmini uninstall [--allsettings] [--quiet]
+```
+
+`install` copies `soundmini.exe` and `.env` to the target folder, creates the
+directories from `.env` if they are missing, writes the install marker
+`.soundmini-install.json`, the `Software\Soundmini` registry key, the user
+PATH entry and Start Menu shortcuts (plus an Uninstall shortcut).
+`--allusers` uses the machine PATH and `%ProgramData%\Microsoft\Windows\Start
+Menu\Programs\Soundmini`. `uninstall` removes them; `--allsettings` also
+deletes `.env`.
+
+## Configure
+
+```bash
+soundmini init                                 # wizard
+soundmini init --set token                     # one value, secret input not echoed
+soundmini init --set playlist --value "https://music.yandex.ru/users/USER/playlists/3"
+soundmini init --set cookies                    # path to yt-dlp cookies.txt or 'bundle'
+soundmini init --set token --value <token>     # unattended
+soundmini init --set token --unset
+```
+
+Settings live in `.env` next to the exe (installed) or passed with
+`--env-file`. Secrets (`YANDEX_TOKEN`, `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`)
+are stored as `dpapi:<base64>`: encrypted with DPAPI for the current user
+(`%LOCALAPPDATA%\Programs` install) or machine-wide (`--allusers`,
+`%ProgramData%\Soundmini\.env`). All paths in `.env` (`MUSIC_DIR`, `DATA_DIR`,
+`BACKUP_DIR`) must be absolute. `yt-dlp` and `ffmpeg` must be on `PATH`.
+
+## Commands
+
+```bash
+soundmini                      # help, status, update check (keeps the window when double-clicked)
+soundmini status               # install state, docker/ffmpeg/yt-dlp, service container
+soundmini sync [--dry-run] [--limit N]
 soundmini yt-playlist <url> [--format m4a|opus] [--out DIR]
 soundmini tags [--playlist NAME] [--apply] [--no-search] [--no-lyrics]
 soundmini scan [--playlist NAME] [--force] [--covers]
+soundmini backup [--since YYYY-MM-DD] [--music-dir DIR] [--backup-dir DIR]
 soundmini snapshot [--label NAME] [--keep N]
-soundmini update [--branch master] [--rollback] [--force]
+soundmini update [--rollback] [--force] [--port N] [--quiet]
 ```
 
-Settings live in `.env`: `MUSIC_DIR`, `MAIN_PLAYLIST`, `DATA_DIR`,
-`YANDEX_TOKEN`/`API_KEY`, `PLAYLIST_URL`, `MAX_DOWNLOADS`, `SOUNDSAVE_DELAY`,
-`YTDLP_COOKIES`/`YTDLP_COOKIES_FROM_BROWSER`. `yt-dlp` and `ffmpeg` must be on
-`PATH` for YouTube Music downloads.
+`sync` downloads new playlist tracks from Yandex Music and uses YouTube Music
+when Yandex gives less than 320 kbps. `backup` writes changed files into
+`BACKUP_DIR` as stored ZIP archives (the first run needs `--since`).
+`update` downloads the latest `soundmini.exe` from GitHub Releases, replaces
+itself and recreates the Docker container from
+`ghcr.io/northis/soundmini:<tag>` using the compose template bundled in the exe.
 
 ## Docker
 
@@ -37,5 +77,7 @@ docker build -f deploy/docker/Dockerfile -t ghcr.io/northis/soundmini:latest .
 docker compose -f deploy/docker/docker-compose.yml up -d
 ```
 
-Releases run from `.github/workflows/release.yml`: tests, Windows and Linux
-binaries in a GitHub Release, and the server image in ghcr.
+The image contains only the static server binary and the PWA files. Version,
+commit and description are in the OCI labels, `/etc/soundmini-release` and
+`soundmini-server --version`. Releases run from `.github/workflows/release.yml`:
+tests, Windows and Linux binaries in a GitHub Release, and the image in ghcr.

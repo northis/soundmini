@@ -15,6 +15,7 @@ pub struct YtCandidate {
 #[derive(Debug, Clone)]
 pub struct YtSearch {
     pub cookies: Option<String>,
+    pub cookies_bundle: Option<String>,
     pub cookies_from_browser: Option<String>,
 }
 
@@ -28,20 +29,47 @@ impl YtSearch {
         };
         YtSearch {
             cookies: read("YTDLP_COOKIES"),
+            cookies_bundle: read("YTDLP_COOKIES_BUNDLE"),
             cookies_from_browser: read("YTDLP_COOKIES_FROM_BROWSER"),
         }
     }
 
-    fn cookie_args(&self) -> Vec<String> {
+    /// A temporary cookies file for the bundle, removed by the returned guard on drop.
+    fn materialize_bundle(&self) -> Result<Option<BundleFile>, String> {
+        let Some(bundle) = &self.cookies_bundle else {
+            return Ok(None);
+        };
+        let encoded = bundle.strip_prefix("dpapi:").unwrap_or(bundle);
+        let bytes = decode_b64(encoded).map_err(|e| format!("bad cookie bundle: {e}"))?;
+        let plain = unprotect(&bytes).map_err(|e| format!("cannot decrypt cookie bundle: {e}"))?;
+        let dir = std::env::temp_dir().join("soundmini");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("cookies-{}.txt", std::process::id()));
+        std::fs::write(&path, plain).map_err(|e| e.to_string())?;
+        let _ = restrict_to_current_user(&path);
+        Ok(Some(BundleFile { path }))
+    }
+
+    fn cookie_args(&self) -> (Vec<String>, Option<BundleFile>) {
         if let Some(file) = &self.cookies {
             if Path::new(file).is_file() {
-                return vec!["--cookies".to_string(), file.clone()];
+                return (vec!["--cookies".to_string(), file.clone()], None);
             }
         }
-        if let Some(browser) = &self.cookies_from_browser {
-            return vec!["--cookies-from-browser".to_string(), browser.clone()];
+        if let Ok(Some(bundle)) = self.materialize_bundle() {
+            let args = vec![
+                "--cookies".to_string(),
+                bundle.path.to_string_lossy().to_string(),
+            ];
+            return (args, Some(bundle));
         }
-        Vec::new()
+        if let Some(browser) = &self.cookies_from_browser {
+            return (
+                vec!["--cookies-from-browser".to_string(), browser.clone()],
+                None,
+            );
+        }
+        (Vec::new(), None)
     }
 
     fn js_args() -> Vec<String> {
@@ -68,7 +96,8 @@ impl YtSearch {
             "--no-warnings",
             "--skip-download",
         ]);
-        cmd.args(self.cookie_args());
+        let (cookies, _bundle) = self.cookie_args();
+        cmd.args(cookies);
         cmd.arg(target);
         let output = cmd
             .output()
@@ -141,7 +170,8 @@ impl YtSearch {
             "--output",
             template.to_string_lossy().as_ref(),
         ]);
-        cmd.args(self.cookie_args());
+        let (cookies, _bundle) = self.cookie_args();
+        cmd.args(cookies);
         cmd.args(Self::js_args());
         cmd.arg(video_id);
         let output = cmd
@@ -178,7 +208,8 @@ impl YtSearch {
             "--no-warnings",
             "--skip-download",
         ]);
-        cmd.args(self.cookie_args());
+        let (cookies, _bundle) = self.cookie_args();
+        cmd.args(cookies);
         cmd.arg(url);
         let output = cmd
             .output()
@@ -226,7 +257,8 @@ impl YtSearch {
         ]);
         let template = work.join("%(playlist_index|0)03d. %(title)s.%(ext)s");
         cmd.arg(template.to_string_lossy().as_ref());
-        cmd.args(self.cookie_args());
+        let (cookies, _bundle) = self.cookie_args();
+        cmd.args(cookies);
         cmd.args(Self::js_args());
         cmd.arg(url);
         let output = cmd
@@ -378,4 +410,133 @@ pub fn which(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Temporary cookies file created from the encrypted bundle; deleted on drop.
+struct BundleFile {
+    path: PathBuf,
+}
+
+impl Drop for BundleFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn decode_b64(text: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(a) = val(bytes[i]) else {
+            return Err("invalid base64".into());
+        };
+        let b = val(*bytes.get(i + 1).unwrap_or(&b'A')).unwrap_or(0);
+        out.push((a << 2) | (b >> 4));
+        if i + 2 < bytes.len() && bytes[i + 2] != b'=' {
+            let c = val(bytes[i + 2]).unwrap_or(0);
+            out.push((b << 4) | (c >> 2));
+            if i + 3 < bytes.len() && bytes[i + 3] != b'=' {
+                let d = val(bytes[i + 3]).unwrap_or(0);
+                out.push((c << 6) | d);
+            }
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    #[repr(C)]
+    struct Blob {
+        cb: u32,
+        data: *mut u8,
+    }
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptUnprotectData(
+            input: *const Blob,
+            desc: *mut *mut u16,
+            entropy: *const Blob,
+            reserved: *const std::ffi::c_void,
+            prompt: *const std::ffi::c_void,
+            flags: u32,
+            output: *mut Blob,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(ptr: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+    }
+    let input = Blob {
+        cb: data.len() as u32,
+        data: data.as_ptr() as *mut u8,
+    };
+    let mut output = Blob {
+        cb: 0,
+        data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptUnprotectData failed".into());
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(output.data, output.cb as usize).to_vec() };
+    unsafe { LocalFree(output.data as *mut std::ffi::c_void) };
+    Ok(bytes)
+}
+
+#[cfg(not(windows))]
+fn unprotect(_data: &[u8]) -> Result<Vec<u8>, String> {
+    Err("DPAPI cookies are only available on Windows".into())
+}
+
+/// Restrict the temporary cookies file to the current user (icacls /inheritance:r /grant:r).
+#[cfg(windows)]
+fn restrict_to_current_user(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let user = std::env::var("USERNAME").map_err(|e| e.to_string())?;
+    let status = std::process::Command::new("icacls")
+        .args([
+            path.to_string_lossy().as_ref(),
+            "/inheritance:r",
+            "/grant:r",
+            &format!("{user}:R"),
+            "/grant:r",
+            "SYSTEM:F",
+            "/grant:r",
+            "Administrators:F",
+        ])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("icacls failed".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn restrict_to_current_user(_path: &Path) -> Result<(), String> {
+    Ok(())
 }

@@ -23,6 +23,9 @@ pub struct Config {
     pub discogs_token: Option<String>,
     pub discogs_delay: f64,
     pub yt_base: String,
+    pub ytdlp_cookies: Option<String>,
+    pub ytdlp_cookies_bundle: Option<String>,
+    pub ytdlp_cookies_from_browser: Option<String>,
 }
 
 pub fn env_file_path(env_file: Option<&Path>) -> Option<PathBuf> {
@@ -69,6 +72,25 @@ fn get(map: &HashMap<String, String>, name: &str) -> Option<String> {
     map.get(name)
         .map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// Read a value that may be stored as ``dpapi:<base64>``; plain values pass through.
+pub fn reveal(value: &str) -> Option<String> {
+    let Some(encoded) = value.strip_prefix("dpapi:") else {
+        return Some(value.to_string());
+    };
+    match crate::dpapi::unprotect_b64(encoded) {
+        Ok(plain) => Some(plain),
+        Err(err) => {
+            eprintln!("warning: cannot decrypt {encoded:.12}...: {err}");
+            None
+        }
+    }
+}
+
+fn get_secret(map: &HashMap<String, String>, name: &str) -> Option<String> {
+    let raw = get(map, name)?;
+    reveal(&raw)
 }
 
 fn parse_int(name: &str, raw: Option<String>, default: i64, minimum: i64) -> Result<i64> {
@@ -148,9 +170,16 @@ impl Config {
         }
 
         let data_dir = get(&map, "DATA_DIR").map(|raw| expand_user(&raw));
-        let backup_dir = get(&map, "BACKUP_DIR")
-            .map(|raw| expand_user(&raw))
-            .unwrap_or_else(|| PathBuf::from("backup"));
+        let backup_dir = match get(&map, "BACKUP_DIR") {
+            Some(raw) => expand_user(&raw),
+            None => bail!("BACKUP_DIR is not set"),
+        };
+        if !backup_dir.is_absolute() {
+            bail!(
+                "BACKUP_DIR must be an absolute path, got {}",
+                backup_dir.display()
+            );
+        }
 
         let web_port = parse_int("SOUNDSAVE_PORT", get(&map, "SOUNDSAVE_PORT"), 8765, 1)? as u16;
         let max_downloads = parse_int(
@@ -177,10 +206,13 @@ impl Config {
         let delay = parse_float("SOUNDSAVE_DELAY", get(&map, "SOUNDSAVE_DELAY"), 1.0, 0.0)?;
         let discogs_delay = parse_float("DISCOGS_DELAY", get(&map, "DISCOGS_DELAY"), 2.0, 1.0)?;
 
-        let yandex_token = get(&map, "YANDEX_TOKEN").or_else(|| get(&map, "API_KEY"));
+        let yandex_token = get_secret(&map, "YANDEX_TOKEN").or_else(|| get_secret(&map, "API_KEY"));
         let web_host = get(&map, "SOUNDSAVE_HOST").unwrap_or_else(|| "127.0.0.1".to_string());
         let yt_base = get(&map, "SOUNDSAVE_YT_BASE")
             .unwrap_or_else(|| "https://music.youtube.com".to_string());
+        let ytdlp_cookies = get(&map, "YTDLP_COOKIES");
+        let ytdlp_cookies_bundle = get_secret(&map, "YTDLP_COOKIES_BUNDLE");
+        let ytdlp_cookies_from_browser = get(&map, "YTDLP_COOKIES_FROM_BROWSER");
 
         Ok(Config {
             yandex_token,
@@ -197,9 +229,12 @@ impl Config {
             min_score,
             duration_tolerance,
             delay,
-            discogs_token: get(&map, "DISCOGS_TOKEN"),
+            discogs_token: get_secret(&map, "DISCOGS_TOKEN"),
             discogs_delay,
             yt_base,
+            ytdlp_cookies,
+            ytdlp_cookies_bundle,
+            ytdlp_cookies_from_browser,
         })
     }
 

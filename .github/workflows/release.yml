@@ -63,6 +63,8 @@ jobs:
         run: cargo test --workspace
       - name: Build
         shell: bash
+        env:
+          SOUNDMINI_COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           cargo build --release --target "${{ matrix.target }}" -p soundmini

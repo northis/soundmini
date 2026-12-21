@@ -1,0 +1,24 @@
+# Soundmini service container template. The host utility renders it from this
+# file with values from .env; the {%...%} placeholders are not YAML syntax.
+services:
+  soundmini:
+    image: {{IMAGE}}:{{TAG}}
+    container_name: soundmini
+    restart: unless-stopped
+    ports:
+      - "{{BIND}}:{{PORT}}:8765"
+    environment:
+      MUSIC_DIR: /music
+      MAIN_PLAYLIST: "{{MAIN_PLAYLIST}}"
+      DATA_DIR: /app/data
+      PLAYLIST_URL: "{{PLAYLIST_URL}}"
+      YANDEX_TOKEN: "{{YANDEX_TOKEN}}"
+      API_KEY: "{{API_KEY}}"
+      MAX_DOWNLOADS: "{{MAX_DOWNLOADS}}"
+      SOUNDSAVE_DELAY: "{{DELAY}}"
+    volumes:
+      - "{{MUSIC_DIR}}:/music"
+      - "{{DATA_DIR}}:/app/data"
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s

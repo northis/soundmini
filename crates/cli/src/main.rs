@@ -1,4 +1,4 @@
-//! Host utility for the Soundmini library: sync, scan, playlist download.
+//! Host utility for the Soundmini library: sync, scan, playlist download, install, update.
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
@@ -10,7 +10,16 @@ use soundmini_core::sync::{run_sync, TagSpec};
 use soundmini_core::ytmusic::{which, YtSearch};
 use std::path::PathBuf;
 
+mod init;
+mod install;
 mod update;
+mod win;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const COMMIT: &str = match option_env!("SOUNDMINI_COMMIT") {
+    Some(c) => c,
+    None => "dev",
+};
 
 #[derive(Parser)]
 #[command(name = "soundmini", version, about = "Soundmini library utility")]
@@ -20,7 +29,7 @@ struct Cli {
     #[arg(long, global = true)]
     verbose: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -69,7 +78,16 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         keep: usize,
     },
-    /// Update the host: git fast-forward and recreate the container from ghcr
+    /// Write changed tracks into an incremental ZIP backup
+    Backup {
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        music_dir: Option<PathBuf>,
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+    },
+    /// Update the utility and the Docker service to the latest release
     Update {
         #[arg(long, default_value = "master")]
         branch: String,
@@ -79,6 +97,53 @@ enum Command {
         force: bool,
         #[arg(long, default_value_t = 8765)]
         port: u16,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Show the installation, the tools and the service container
+    Status,
+    /// Install Soundmini (copy the exe and .env, PATH, shortcuts)
+    Install {
+        #[arg(long)]
+        allusers: bool,
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long)]
+        no_shortcuts: bool,
+        #[arg(long)]
+        no_add_path: bool,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, hide = true)]
+        elevated: bool,
+    },
+    /// Remove Soundmini
+    Uninstall {
+        #[arg(long)]
+        allusers: bool,
+        #[arg(long)]
+        allsettings: bool,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, hide = true)]
+        elevated: bool,
+    },
+    /// Configure .env interactively or one value at a time
+    Init {
+        #[arg(long)]
+        set: Option<String>,
+        #[arg(long)]
+        value: Option<String>,
+        #[arg(long)]
+        unset: bool,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        yes: bool,
     },
     /// Show what the server sees
     Library,
@@ -132,12 +197,61 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
+fn tool_status() -> Vec<(String, bool)> {
+    vec![
+        ("docker".to_string(), find_in_path("docker").is_some()),
+        ("ffmpeg".to_string(), find_in_path("ffmpeg").is_some()),
+        ("yt-dlp".to_string(), find_in_path("yt-dlp").is_some()),
+    ]
+}
+
+fn print_status() {
+    println!("Soundmini {VERSION} ({COMMIT})");
+    match install::find_install() {
+        Some((dir, mode, _)) => println!("Installed: {} ({})", dir.display(), mode.as_str()),
+        None => println!("Not installed (portable run)"),
+    }
+    for (tool, ok) in tool_status() {
+        println!("{tool}: {}", if ok { "available" } else { "NOT FOUND" });
+    }
+    match update::container_status() {
+        Some(state) => println!("Service container: {state}"),
+        None => println!("Service container: not running or Docker is not available"),
+    }
+}
+
+fn finish_interactive() {
+    // Double-clicked from Explorer: keep the window so the user can read it.
+    if win::console_is_own() {
+        eprintln!();
+        eprintln!("Press Enter to exit...");
+        let _ = win::read_plain_line();
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if std::env::args().len() == 1 {
+        // Started by double-click: show help, status, update check and keep the window.
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let _ = cmd.print_help();
+        println!();
+        print_status();
+        if let Some(latest) = update::check_latest_version().await {
+            if latest != VERSION {
+                println!("Update available: v{latest} (run `soundmini update`)");
+            }
+        }
+        if !init::resolve_env_file(None).is_file() {
+            println!("No configuration found. Run `soundmini init` to create one.");
+        }
+        finish_interactive();
+        return Ok(());
+    }
+    let env_file = init::resolve_env_file(cli.env_file.as_deref());
     let _ = cli.verbose;
-    let env_path = cli.env_file.clone();
-    let result = run(cli.command, env_path).await;
+    let result = run(cli.command.unwrap_or(Command::Status), &env_file).await;
     match result {
         Ok(()) => Ok(()),
         Err(err) => {
@@ -147,10 +261,60 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
+async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
     match command {
+        Command::Status => {
+            print_status();
+        }
+        Command::Install {
+            allusers,
+            dir,
+            no_shortcuts,
+            no_add_path,
+            quiet,
+            yes,
+            elevated,
+        } => {
+            let options = install::InstallOptions {
+                all_users: allusers,
+                dir,
+                no_shortcuts,
+                no_add_path,
+                quiet,
+                yes,
+                env_file: Some(env_file.to_path_buf()),
+            };
+            let _ = elevated;
+            install::run_install(options, VERSION)?;
+        }
+        Command::Uninstall {
+            allusers,
+            allsettings,
+            quiet,
+            yes,
+            elevated,
+        } => {
+            let _ = elevated;
+            install::run_uninstall(allusers, allsettings, quiet, yes)?;
+        }
+        Command::Init {
+            set,
+            value,
+            unset,
+            quiet,
+            yes,
+        } => {
+            let options = init::InitOptions {
+                set,
+                value,
+                unset,
+                quiet,
+                yes,
+            };
+            init::run_init(env_file, options)?;
+        }
         Command::Sync { dry_run, limit } => {
-            let config = Config::load(env_file.as_deref(), true)?;
+            let config = Config::load(Some(env_file), true)?;
             let result = run_sync(&config, dry_run, limit, None).await?;
             eprintln!(
                 "Sync done: new {}, added {}, failed {}{}",
@@ -173,7 +337,7 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
             force,
             covers,
         } => {
-            let config = Config::load(env_file.as_deref(), true)?;
+            let config = Config::load(Some(env_file), true)?;
             let scan = scanner(&config)?;
             let report = match playlist {
                 Some(name) => scan
@@ -187,18 +351,15 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
             if which("yt-dlp").is_none() {
                 bail!("yt-dlp is not on PATH");
             }
-            let out = out.canonicalize().unwrap_or(out);
+            let out = std::env::current_dir()?.join(out);
             let search = YtSearch::from_env();
-            let search_for_list = search.clone();
-            let entries = search_for_list
+            let entries = search
                 .playlist_entries(&url)
                 .map_err(|e| anyhow::anyhow!(e))?;
             let total = entries.len();
             eprintln!("Playlist has {total} entries");
             let download = search.clone();
             let out_dir = out.clone();
-            let entries_clone = entries.clone();
-            let mut counter = 0usize;
             let result = tokio::task::spawn_blocking(move || {
                 soundmini_ytmusic::download_playlist(
                     &download,
@@ -206,7 +367,6 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
                     &out_dir,
                     &format,
                     |info, index| {
-                        let _ = &entries_clone;
                         let title = info
                             .get("title")
                             .and_then(|v| v.as_str())
@@ -243,7 +403,6 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
                             .get("ext")
                             .and_then(|v| v.as_str())
                             .unwrap_or(if format == "opus" { "opus" } else { "m4a" });
-                        counter += 1;
                         out.join(&dir).join(format!(
                             "{number:02}. {} - {}.{ext}",
                             sanitize(artist),
@@ -254,48 +413,37 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
             })
             .await?
             .map_err(|e| anyhow::anyhow!(e))?;
-            let failed = result.failed;
             for entry in &result.entries {
                 let Some(path) = &entry.audio else { continue };
                 let info = &entry.info;
-                let title = info
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Unknown")
-                    .to_string();
-                let artist = info
-                    .get("artist")
-                    .or_else(|| info.get("uploader"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Unknown")
-                    .to_string();
-                let album = info
-                    .get("album")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let album_artist = info
-                    .get("album_artist")
-                    .or_else(|| info.get("channel"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let number = info
-                    .get("track_number")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or_else(|| {
-                        info.get("playlist_index")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(1)
-                    });
                 let spec = TagSpec {
-                    title,
-                    artists: vec![artist],
-                    album,
-                    album_artists: if album_artist.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![album_artist]
+                    title: info
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                    artists: vec![info
+                        .get("artist")
+                        .or_else(|| info.get("uploader"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown")
+                        .to_string()],
+                    album: info
+                        .get("album")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    album_artists: {
+                        let artist = info
+                            .get("album_artist")
+                            .or_else(|| info.get("channel"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if artist.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![artist.to_string()]
+                        }
                     },
                     date: info.get("release_date").and_then(|v| v.as_str()).map(|d| {
                         if d.len() == 8 && d.chars().all(|c| c.is_ascii_digit()) {
@@ -304,7 +452,15 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
                             d.to_string()
                         }
                     }),
-                    track_number: Some(number),
+                    track_number: Some(
+                        info.get("track_number")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or_else(|| {
+                                info.get("playlist_index")
+                                    .and_then(|v| v.as_i64())
+                                    .unwrap_or(1)
+                            }),
+                    ),
                     url: info
                         .get("webpage_url")
                         .and_then(|v| v.as_str())
@@ -322,10 +478,9 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
                     eprintln!("  tag warning for {}: {err}", path.display());
                 }
             }
-            if failed > 0 {
-                eprintln!("{failed} track(s) failed");
+            if result.failed > 0 {
+                eprintln!("{} track(s) failed", result.failed);
             }
-            let _ = counter;
         }
         Command::Tags {
             playlist,
@@ -334,7 +489,7 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
             no_lyrics,
             limit,
         } => {
-            let config = Config::load(env_file.as_deref(), true)?;
+            let config = Config::load(Some(env_file), true)?;
             let target = match playlist {
                 Some(name) => {
                     let settings = WebSettings::from_config(&config)?;
@@ -350,24 +505,52 @@ async fn run(command: Command, env_file: Option<PathBuf>) -> Result<()> {
             .await?;
         }
         Command::Snapshot { label, keep } => {
-            let config = Config::load(env_file.as_deref(), true)?;
+            let config = Config::load(Some(env_file), true)?;
             soundmini_core::library_ops::run_snapshot(&config, &label, keep)?;
+        }
+        Command::Backup {
+            since,
+            music_dir,
+            backup_dir,
+        } => {
+            let config = Config::load(Some(env_file), true)?;
+            let music = music_dir.unwrap_or_else(|| config.music_dir.clone());
+            let backup = backup_dir.unwrap_or_else(|| config.backup_dir.clone());
+            if !music.is_absolute() {
+                bail!("--music-dir must be an absolute path: {}", music.display());
+            }
+            if !backup.is_absolute() {
+                bail!(
+                    "--backup-dir must be an absolute path: {}",
+                    backup.display()
+                );
+            }
+            let outcome = soundmini_core::backup::run_backup(&music, &backup, since.as_deref())?;
+            match outcome.archive {
+                Some(path) => eprintln!(
+                    "Backup written to {}: {} changed, {} deleted",
+                    path.display(),
+                    outcome.changed,
+                    outcome.deleted
+                ),
+                None => eprintln!("Nothing changed; no archive written"),
+            }
         }
         Command::Update {
             branch,
             rollback,
             force,
             port,
+            quiet,
         } => {
             let cwd = std::env::current_dir()?;
-            update::run_update(&cwd, &branch, rollback, force, port)?;
+            update::run_update(&cwd, env_file, &branch, rollback, force, port, quiet).await?;
         }
         Command::Library => {
-            let config = Config::load(env_file.as_deref(), true)?;
+            let config = Config::load(Some(env_file), true)?;
             let settings = WebSettings::from_config(&config)?;
             let store = LibraryStore::new(settings.db_path());
-            let playlists = store.list_playlists(true)?;
-            for playlist in playlists {
+            for playlist in store.list_playlists(true)? {
                 println!(
                     "{} (id={}, folder={}, syncable={}, missing={}, tracks={})",
                     playlist.name,

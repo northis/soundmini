@@ -1,6 +1,7 @@
 [package]
 name = "soundmini-server"
 version.workspace = true
+build = "build.rs"
 edition.workspace = true
 license.workspace = true
 
@@ -22,3 +23,7 @@ reqwest.workspace = true
 futures-util = "0.3"
 bytes = "1"
 futures-core = "0.3"
+
+[package.metadata.winres]
+ProductName = "Soundmini Server"
+FileDescription = "Soundmini web player and API"

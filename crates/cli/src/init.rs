@@ -1,0 +1,473 @@
+//! `soundmini init`: interactive and non-interactive configuration.
+
+use crate::install::Mode;
+use crate::win;
+use anyhow::{bail, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const KNOWN_KEYS: &[&str] = &[
+    "YANDEX_TOKEN",
+    "PLAYLIST_URL",
+    "MUSIC_DIR",
+    "MAIN_PLAYLIST",
+    "DATA_DIR",
+    "BACKUP_DIR",
+    "DISCOGS_TOKEN",
+    "YTDLP_COOKIES",
+    "YTDLP_COOKIES_BUNDLE",
+    "YTDLP_COOKIES_FROM_BROWSER",
+    "MAX_DOWNLOADS",
+    "SOUNDSAVE_DELAY",
+    "SOUNDSAVE_PORT",
+    "SOUNDSAVE_BIND_ADDR",
+    "SOUNDSAVE_HOST",
+];
+
+#[allow(dead_code)]
+pub fn secret_keys() -> &'static [&'static str] {
+    &[
+        "YANDEX_TOKEN",
+        "API_KEY",
+        "DISCOGS_TOKEN",
+        "YTDLP_COOKIES_BUNDLE",
+    ]
+}
+
+#[allow(dead_code)]
+pub fn is_secret(key: &str) -> bool {
+    secret_keys().contains(&key)
+}
+
+/// Read a .env file into a map, keeping comments out.
+pub fn read_env_file(path: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                map.insert(key.trim().to_string(), value.trim().to_string());
+            }
+        }
+    }
+    map
+}
+
+/// Write a map back to .env, sorted, preserving the comment header for the known keys is not needed.
+pub fn write_env_file(path: &Path, map: &BTreeMap<String, String>) -> Result<()> {
+    let mut text = String::from("# Soundmini configuration. Written by `soundmini init`.\n");
+    for key in KNOWN_KEYS {
+        if let Some(value) = map.get(*key) {
+            if !value.is_empty() {
+                let quote = value.contains(' ') || value.contains('#') || value.contains('"');
+                if quote {
+                    text.push_str(&format!("{key}=\"{}\"\n", value.replace('"', "\\\"")));
+                } else {
+                    text.push_str(&format!("{key}={value}\n"));
+                }
+            }
+        }
+    }
+    for (key, value) in map {
+        if !KNOWN_KEYS.contains(&key.as_str()) && !value.is_empty() {
+            text.push_str(&format!("{key}={value}\n"));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    win::write_text_atomic(path, &text)?;
+    Ok(())
+}
+
+/// Encrypt a plaintext secret for storage in .env. `mode` picks the DPAPI scope.
+pub fn protect_secret(value: &str, mode: &Mode) -> Result<String> {
+    if value.starts_with("dpapi:") {
+        return Ok(value.to_string());
+    }
+    let encrypted = win::dpapi_protect(value.as_bytes(), matches!(mode, Mode::AllUsers))?;
+    Ok(format!("dpapi:{}", win::base64_encode(&encrypted)))
+}
+
+/// Decrypt a `dpapi:` secret; plain values pass through unchanged.
+#[allow(dead_code)]
+pub fn reveal_secret(value: &str) -> Result<String> {
+    let Some(encoded) = value.strip_prefix("dpapi:") else {
+        return Ok(value.to_string());
+    };
+    let bytes = win::base64_decode(encoded)?;
+    let plain = win::dpapi_unprotect(&bytes)?;
+    Ok(String::from_utf8_lossy(&plain).to_string())
+}
+
+pub fn detect_mode(env_file: &Path) -> Mode {
+    if let Some((dir, mode, _)) = crate::install::find_install() {
+        if dir.join(".env").canonicalize().ok() == env_file.canonicalize().ok() {
+            return mode;
+        }
+    }
+    Mode::User
+}
+
+fn ask(prompt: &str, default: &str) -> Result<String> {
+    if default.is_empty() {
+        print!("{prompt}: ");
+    } else {
+        print!("{prompt} [{default}]: ");
+    }
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    let line = win::read_plain_line()?;
+    let line = line.trim().to_string();
+    Ok(if line.is_empty() {
+        default.to_string()
+    } else {
+        line
+    })
+}
+
+fn ask_secret(prompt: &str, has_value: bool) -> Result<String> {
+    let hint = if has_value { " [set, Enter keeps]" } else { "" };
+    print!("{prompt}{hint}: ");
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    win::read_secret_line()
+}
+
+#[allow(dead_code)]
+fn yes(prompt: &str) -> Result<bool> {
+    print!("{prompt} [Y/n]: ");
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    let line = win::read_plain_line()?;
+    let line = line.trim().to_lowercase();
+    Ok(line.is_empty() || line == "y" || line == "yes" || line == "д" || line == "да")
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum ValueSpec {
+    /// Interactive prompt (default when `--set` has no `--value`).
+    Interactive,
+    Set(String),
+    Unset,
+    Keep,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitOptions {
+    pub set: Option<String>,
+    pub value: Option<String>,
+    pub unset: bool,
+    pub quiet: bool,
+    pub yes: bool,
+}
+
+fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Result<()> {
+    match key {
+        "token" | "YANDEX_TOKEN" => {
+            let current = map
+                .get("YANDEX_TOKEN")
+                .cloned()
+                .or_else(|| map.get("API_KEY").cloned())
+                .unwrap_or_default();
+            let value = ask_secret("Yandex Music token (not shown)", !current.is_empty())?;
+            if !value.is_empty() {
+                map.remove("API_KEY");
+                map.insert("YANDEX_TOKEN".into(), protect_secret(&value, mode)?);
+            }
+        }
+        "playlist" | "PLAYLIST_URL" => {
+            let default = map.get("PLAYLIST_URL").cloned().unwrap_or_default();
+            let value = ask("PLAYLIST_URL", &default)?;
+            if !value.is_empty() {
+                if !value.contains("music.yandex") || !value.contains("/playlists/") {
+                    bail!("not a Yandex Music playlist URL: {value}");
+                }
+                map.insert("PLAYLIST_URL".into(), value);
+            }
+        }
+        "discogs" | "DISCOGS_TOKEN" => {
+            let current = map.get("DISCOGS_TOKEN").cloned().unwrap_or_default();
+            let value = ask_secret("Discogs token (optional, not shown)", !current.is_empty())?;
+            if !value.is_empty() {
+                map.insert("DISCOGS_TOKEN".into(), protect_secret(&value, mode)?);
+            }
+        }
+        "cookies" | "YTDLP_COOKIES" => {
+            let default = map.get("YTDLP_COOKIES").cloned().unwrap_or_default();
+            let value = ask("Path to yt-dlp cookies.txt (or 'bundle')", &default)?;
+            let value = value.trim().to_string();
+            if value == "bundle" {
+                let path = ask("Path to the cookies file to import", "")?;
+                let path = resolve_abs(&path)?;
+                if !path.is_file() {
+                    bail!("cookies file not found: {}", path.display());
+                }
+                let text = std::fs::read_to_string(&path)?;
+                let bundle = protect_secret(&text, mode)?;
+                map.remove("YTDLP_COOKIES_BUNDLE");
+                map.insert("YTDLP_COOKIES_BUNDLE".into(), bundle);
+            } else if !value.is_empty() {
+                let path = resolve_abs(&value)?;
+                if !path.is_file() {
+                    bail!("cookies file not found: {}", path.display());
+                }
+                map.insert("YTDLP_COOKIES".into(), path.to_string_lossy().to_string());
+            }
+        }
+        "music-dir" | "MUSIC_DIR" => {
+            let default = map.get("MUSIC_DIR").cloned().unwrap_or_default();
+            let value = ask("Music directory", &default)?;
+            if !value.is_empty() {
+                let path = resolve_abs(&value)?;
+                map.insert("MUSIC_DIR".into(), path.to_string_lossy().to_string());
+            }
+        }
+        "backup-dir" | "BACKUP_DIR" => {
+            let default = map.get("BACKUP_DIR").cloned().unwrap_or_default();
+            let value = ask("Backup directory", &default)?;
+            if !value.is_empty() {
+                let path = resolve_abs(&value)?;
+                map.insert("BACKUP_DIR".into(), path.to_string_lossy().to_string());
+            }
+        }
+        "data-dir" | "DATA_DIR" => {
+            let default = map.get("DATA_DIR").cloned().unwrap_or_default();
+            let value = ask("Data directory (database, covers)", &default)?;
+            if !value.is_empty() {
+                let path = resolve_abs(&value)?;
+                map.insert("DATA_DIR".into(), path.to_string_lossy().to_string());
+            }
+        }
+        "main-playlist" | "MAIN_PLAYLIST" => {
+            let default = map.get("MAIN_PLAYLIST").cloned().unwrap_or_default();
+            let value = ask("Main playlist folder name", &default)?;
+            if !value.is_empty() {
+                map.insert("MAIN_PLAYLIST".into(), value);
+            }
+        }
+        "max-downloads" | "MAX_DOWNLOADS" => {
+            let default = map
+                .get("MAX_DOWNLOADS")
+                .cloned()
+                .unwrap_or_else(|| "20".to_string());
+            let value = ask("Max downloads per sync", &default)?;
+            if value.parse::<usize>().is_err() {
+                bail!("MAX_DOWNLOADS must be a number, got {value}");
+            }
+            map.insert("MAX_DOWNLOADS".into(), value);
+        }
+        other => bail!("unknown option to set: {other}"),
+    }
+    Ok(())
+}
+
+pub fn resolve_abs(value: &str) -> Result<PathBuf> {
+    let trimmed = value.trim().trim_matches('"');
+    let expanded = if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        std::env::var_os("USERPROFILE")
+            .map(|h| PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if expanded.is_absolute() {
+        Ok(expanded)
+    } else {
+        bail!("path must be absolute: {trimmed}");
+    }
+}
+
+fn set_unattended(
+    key: &str,
+    value: &str,
+    map: &mut BTreeMap<String, String>,
+    mode: &Mode,
+) -> Result<()> {
+    match key {
+        "token" | "YANDEX_TOKEN" => {
+            map.remove("API_KEY");
+            map.insert("YANDEX_TOKEN".into(), protect_secret(value, mode)?);
+        }
+        "discogs" | "DISCOGS_TOKEN" => {
+            map.insert("DISCOGS_TOKEN".into(), protect_secret(value, mode)?);
+        }
+        "cookies" | "YTDLP_COOKIES" => {
+            if value == "bundle" {
+                bail!("use --set cookies-bundle --value <file> to import a cookies file");
+            }
+            let path = resolve_abs(value)?;
+            if !path.is_file() {
+                bail!("cookies file not found: {}", path.display());
+            }
+            map.insert("YTDLP_COOKIES".into(), path.to_string_lossy().to_string());
+        }
+        "cookies-bundle" | "YTDLP_COOKIES_BUNDLE" => {
+            let path = resolve_abs(value)?;
+            let text = std::fs::read_to_string(&path)?;
+            map.insert("YTDLP_COOKIES_BUNDLE".into(), protect_secret(&text, mode)?);
+        }
+        "playlist" | "PLAYLIST_URL" => {
+            if !value.contains("music.yandex") || !value.contains("/playlists/") {
+                bail!("not a Yandex Music playlist URL: {value}");
+            }
+            map.insert("PLAYLIST_URL".into(), value.to_string());
+        }
+        "music-dir" | "MUSIC_DIR" => {
+            map.insert(
+                "MUSIC_DIR".into(),
+                resolve_abs(value)?.to_string_lossy().to_string(),
+            );
+        }
+        "backup-dir" | "BACKUP_DIR" => {
+            map.insert(
+                "BACKUP_DIR".into(),
+                resolve_abs(value)?.to_string_lossy().to_string(),
+            );
+        }
+        "data-dir" | "DATA_DIR" => {
+            map.insert(
+                "DATA_DIR".into(),
+                resolve_abs(value)?.to_string_lossy().to_string(),
+            );
+        }
+        "main-playlist" | "MAIN_PLAYLIST" => {
+            map.insert("MAIN_PLAYLIST".into(), value.to_string());
+        }
+        "max-downloads" | "MAX_DOWNLOADS" => {
+            if value.parse::<usize>().is_err() {
+                bail!("MAX_DOWNLOADS must be a number, got {value}");
+            }
+            map.insert("MAX_DOWNLOADS".into(), value.to_string());
+        }
+        other => bail!("unknown option to set: {other}"),
+    }
+    Ok(())
+}
+
+fn unset_key(key: &str, map: &mut BTreeMap<String, String>) -> Result<()> {
+    let actual = match key {
+        "token" | "YANDEX_TOKEN" => "YANDEX_TOKEN",
+        "discogs" | "DISCOGS_TOKEN" => "DISCOGS_TOKEN",
+        "cookies" | "YTDLP_COOKIES" => "YTDLP_COOKIES",
+        "cookies-bundle" | "YTDLP_COOKIES_BUNDLE" => "YTDLP_COOKIES_BUNDLE",
+        "playlist" | "PLAYLIST_URL" => "PLAYLIST_URL",
+        "music-dir" | "MUSIC_DIR" => "MUSIC_DIR",
+        "backup-dir" | "BACKUP_DIR" => "BACKUP_DIR",
+        "data-dir" | "DATA_DIR" => "DATA_DIR",
+        "main-playlist" | "MAIN_PLAYLIST" => "MAIN_PLAYLIST",
+        "max-downloads" | "MAX_DOWNLOADS" => "MAX_DOWNLOADS",
+        other => bail!("unknown option to unset: {other}"),
+    };
+    map.remove(actual);
+    if actual == "YANDEX_TOKEN" {
+        map.remove("API_KEY");
+    }
+    if actual == "YTDLP_COOKIES" {
+        map.remove("YTDLP_COOKIES_BUNDLE");
+    }
+    Ok(())
+}
+
+pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
+    let exists = env_file.is_file();
+    let mode = detect_mode(env_file);
+    let mut map = if exists {
+        read_env_file(env_file)
+    } else {
+        BTreeMap::new()
+    };
+
+    if let Some(key) = &options.set {
+        if options.unset {
+            unset_key(key, &mut map)?;
+        } else if let Some(value) = &options.value {
+            if value.is_empty() {
+                unset_key(key, &mut map)?;
+            } else {
+                set_unattended(key, value, &mut map, &mode)?;
+            }
+        } else {
+            prompt_for(key, &mut map, &mode)?;
+        }
+        write_env_file(env_file, &map)?;
+        eprintln!("Saved {}.", env_file.display());
+        return Ok(());
+    }
+
+    if options.quiet {
+        bail!("init without --set needs an interactive console");
+    }
+    if !exists {
+        eprintln!(
+            "No configuration found at {}. Let's create it.",
+            env_file.display()
+        );
+    } else {
+        eprintln!(
+            "Editing {}. Press Enter to keep the current value.",
+            env_file.display()
+        );
+    }
+    // Whole wizard: every option one by one.
+    for key in [
+        "playlist",
+        "token",
+        "discogs",
+        "cookies",
+        "music-dir",
+        "main-playlist",
+        "backup-dir",
+        "data-dir",
+        "max-downloads",
+    ] {
+        prompt_for(key, &mut map, &mode)?;
+    }
+    write_env_file(env_file, &map)?;
+    eprintln!("Configuration saved to {}.", env_file.display());
+    if !options.yes && ask_yes_default_no("Create missing directories now?")? {
+        let _ = crate::install::ensure_config_dirs(env_file);
+    }
+    Ok(())
+}
+
+fn ask_yes_default_no(prompt: &str) -> Result<bool> {
+    print!("{prompt} [y/N]: ");
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    let line = win::read_plain_line()?;
+    let line = line.trim().to_lowercase();
+    Ok(matches!(line.as_str(), "y" | "yes" | "д" | "да"))
+}
+
+/// Resolve the config path: explicit --env-file, then the installed config, then next to the exe.
+pub fn resolve_env_file(explicit: Option<&Path>) -> PathBuf {
+    if let Some(path) = explicit {
+        return path.to_path_buf();
+    }
+    if let Some((dir, mode, value)) = crate::install::find_install() {
+        if let Some(env_file) = value.get("env_file").and_then(|v| v.as_str()) {
+            let path = PathBuf::from(env_file);
+            if path.is_file() {
+                return path;
+            }
+        }
+        let candidate = dir.join(".env");
+        if candidate.is_file() {
+            return candidate;
+        }
+        if let Ok(path) = crate::install::installed_config_path(&mode) {
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    crate::install::default_env_file()
+}

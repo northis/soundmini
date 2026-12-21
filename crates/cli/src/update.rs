@@ -1,16 +1,62 @@
-//! Host-side update: fast-forward the repository and restart the ghcr image.
+//! Host-side update: replace the utility from GitHub Releases and recreate the service container.
 
 use anyhow::{bail, Result};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const HEALTH_TIMEOUT: u64 = 180;
-const HEALTH_INTERVAL: u64 = 3;
+const REPO: &str = "northis/soundmini";
 const IMAGE: &str = "ghcr.io/northis/soundmini";
+const ASSET: &str = "soundmini-x86_64-pc-windows-msvc.exe";
+const COMPOSE_TEMPLATE: &str = include_str!("../../../deploy/docker/compose.template.yml");
 
-fn run(cmd: &str, args: &[&str], cwd: &Path, capture: bool) -> Result<(bool, String)> {
-    let output = Command::new(cmd).args(args).current_dir(cwd).output()?;
+static CONTAINER_STATE: Mutex<Option<String>> = Mutex::new(None);
+
+fn read_config(env_file: &Path) -> soundmini_core::config::Config {
+    soundmini_core::config::Config::load(Some(env_file), false).unwrap_or_else(|_| {
+        soundmini_core::config::Config {
+            yandex_token: None,
+            playlist_url: None,
+            target_dir: PathBuf::from("."),
+            music_dir: PathBuf::from("."),
+            main_playlist: None,
+            music_dir_configured: false,
+            data_dir: None,
+            backup_dir: PathBuf::from("."),
+            web_host: "127.0.0.1".to_string(),
+            web_port: 8765,
+            max_downloads: 20,
+            min_score: 0.85,
+            duration_tolerance: 5.0,
+            delay: 1.0,
+            discogs_token: None,
+            discogs_delay: 2.0,
+            yt_base: "https://music.youtube.com".to_string(),
+            ytdlp_cookies: None,
+            ytdlp_cookies_bundle: None,
+            ytdlp_cookies_from_browser: None,
+        }
+    })
+}
+
+fn env_values(env_file: &Path) -> std::collections::HashMap<String, String> {
+    soundmini_core::config::load_env(Some(env_file))
+}
+
+fn compose_dir() -> Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    Ok(local.join("Soundmini"))
+}
+
+fn compose_path() -> Result<PathBuf> {
+    Ok(compose_dir()?.join("docker-compose.yml"))
+}
+
+fn docker(args: &[&str], capture: bool) -> Result<(bool, String)> {
+    // The Docker CLI can block for a long time while the daemon is starting.
+    let output = docker_with_timeout(args, 8)?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -24,175 +70,349 @@ fn run(cmd: &str, args: &[&str], cwd: &Path, capture: bool) -> Result<(bool, Str
     Ok((output.status.success(), text))
 }
 
-fn version_from(cwd: &Path, commit: &str) -> String {
-    let source = run("git", &["show", &format!("{commit}:Cargo.toml")], cwd, true)
-        .map(|(_, s)| s)
-        .unwrap_or_default();
-    source
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("version = ")
-                .map(|v| v.trim().trim_matches('"').to_string())
-        })
-        .unwrap_or_default()
+fn docker_with_timeout(args: &[&str], seconds: u64) -> Result<std::process::Output> {
+    let mut child = std::process::Command::new("docker")
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(_status) = child.try_wait()? {
+            return Ok(child.wait_with_output()?);
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("docker {} timed out", args.join(" "));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
-fn container_commit(port: u16) -> Option<String> {
+fn compose_up(compose: &Path, capture: bool) -> Result<(bool, String)> {
+    docker(
+        &[
+            "compose",
+            "-f",
+            &compose.to_string_lossy(),
+            "up",
+            "-d",
+            "--no-build",
+        ],
+        capture,
+    )
+}
+
+fn health(port: u16) -> Option<serde_json::Value> {
+    let url = format!("http://127.0.0.1:{port}/api/health");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let value: serde_json::Value = client.get(&url).send().ok()?.json().ok()?;
+    Some(value)
+}
+
+fn version_json(port: u16) -> Option<serde_json::Value> {
     let url = format!("http://127.0.0.1:{port}/api/version");
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
     let value: serde_json::Value = client.get(&url).send().ok()?.json().ok()?;
-    Some(
-        value
-            .get("commit")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-    )
+    Some(value)
+}
+
+fn container_commit(port: u16) -> Option<String> {
+    version_json(port).and_then(|v| {
+        v.get("commit")
+            .and_then(|c| c.as_str())
+            .map(|s| s.to_string())
+    })
 }
 
 fn wait_ready(port: u16, expected: &str) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(HEALTH_TIMEOUT);
+    let deadline = Instant::now() + Duration::from_secs(180);
     while Instant::now() < deadline {
-        if let Some(commit) = container_commit(port) {
-            if expected.is_empty() || commit.starts_with(&expected[..expected.len().min(12)]) {
+        if health(port).is_some() {
+            if expected.is_empty() {
                 return true;
             }
+            if let Some(commit) = container_commit(port) {
+                if commit.starts_with(&expected[..expected.len().min(12)]) {
+                    return true;
+                }
+            }
         }
-        std::thread::sleep(Duration::from_secs(HEALTH_INTERVAL));
+        std::thread::sleep(Duration::from_secs(3));
     }
     false
 }
 
-fn compose(cwd: &Path, tag: Option<&str>, args: &[&str], capture: bool) -> Result<(bool, String)> {
-    let mut full = vec![
-        "compose",
-        "-f",
-        "deploy/docker/docker-compose.yml",
-        "--project-directory",
-        ".",
-    ];
-    full.extend_from_slice(args);
-    let output = {
-        let mut command = Command::new("docker");
-        command.args(&full).current_dir(cwd);
-        if let Some(tag) = tag {
-            command.env("SOUNDMINI_TAG", tag);
-        }
-        command.output()?
-    };
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-    .trim()
-    .to_string();
-    if !capture && !text.is_empty() {
-        eprintln!("{text}");
+/// One-line description of the service container for `status`.
+pub fn container_status() -> Option<String> {
+    if let Some(cached) = CONTAINER_STATE.lock().unwrap().clone() {
+        return Some(cached);
     }
-    Ok((output.status.success(), text))
+    let (ok, text) = docker(
+        &[
+            "inspect",
+            "--format",
+            "{{.State.Status}}|{{.Config.Image}}",
+            "soundmini",
+        ],
+        true,
+    )
+    .ok()?;
+    if !ok {
+        return None;
+    }
+    let line = text.lines().next()?.trim().to_string();
+    let (state, image) = line.split_once('|').unwrap_or((line.as_str(), ""));
+    let tag = image.rsplit(':').next().unwrap_or("latest").to_string();
+    let port: u16 = std::env::var("SOUNDSAVE_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(8765);
+    let mut out = format!("{state}, image {image} ({tag})");
+    if let Some(v) = version_json(port) {
+        let version = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
+        let commit = v.get("commit").and_then(|x| x.as_str()).unwrap_or("");
+        let short: String = commit.chars().take(7).collect();
+        out.push_str(&format!(", api v{version} ({short})"));
+    } else {
+        out.push_str(", api not answering");
+    }
+    Some(out)
 }
 
-fn restore_previous(cwd: &Path, port: u16) -> Result<()> {
-    eprintln!("warning: restoring the previous image");
-    let previous = format!("{IMAGE}:previous");
-    let (ok, _) = run("docker", &["image", "inspect", &previous], cwd, true)?;
-    if !ok {
-        bail!("cannot roll back: the {previous} image does not exist");
+/// Latest release tag and asset URL from GitHub (works without repository).
+pub fn latest_release() -> Option<(String, String)> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("soundmini")
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let value: serde_json::Value = client.get(&url).send().ok()?.json().ok()?;
+    let tag = value.get("tag_name")?.as_str()?.to_string();
+    let assets = value.get("assets")?.as_array()?;
+    let asset = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))
+        .or_else(|| assets.first())?;
+    let url = asset.get("browser_download_url")?.as_str()?.to_string();
+    Some((tag, url))
+}
+
+/// Check the latest release version (async, for the no-argument start screen).
+pub async fn check_latest_version() -> Option<String> {
+    let client = reqwest::Client::builder()
+        .user_agent("soundmini")
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let value: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    value
+        .get("tag_name")
+        .and_then(|t| t.as_str())
+        .map(|t| t.trim_start_matches('v').to_string())
+}
+
+fn self_replace(download: &Path) -> Result<()> {
+    let current = std::env::current_exe()?;
+    let tmp = current.with_extension("exe.tmp");
+    std::fs::copy(download, &tmp)?;
+    // A running exe cannot replace itself: spawn a tiny cmd that waits for us.
+    let script = format!(
+        "ping -n 2 127.0.0.1 >nul & move /y \"{}\" \"{}\"",
+        tmp.display(),
+        current.display()
+    );
+    let status = std::process::Command::new("cmd")
+        .args(["/C", &script])
+        .status()?;
+    if !status.success() {
+        bail!("failed to replace {}", current.display());
     }
-    let (ok, _) = compose(cwd, Some("previous"), &["up", "-d", "--no-build"], false)?;
+    Ok(())
+}
+
+async fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
+    let current_version = crate::VERSION;
+    let target_version = tag.trim_start_matches('v');
+    if target_version == current_version && !std::env::var("SOUNDMINI_FORCE").is_ok() {
+        if !quiet {
+            eprintln!("soundmini is already {current_version}");
+        }
+        return Ok(false);
+    }
+    if !quiet {
+        eprintln!("Downloading soundmini {target_version}...");
+    }
+    let client = reqwest::Client::builder().user_agent("soundmini").build()?;
+    let bytes = client.get(asset_url).send().await?.bytes().await?;
+    let cache_dir = compose_dir()?;
+    std::fs::create_dir_all(&cache_dir)?;
+    let download = cache_dir.join(format!("soundmini-{target_version}.exe"));
+    std::fs::write(&download, &bytes)?;
+    self_replace(&download)?;
+    if !quiet {
+        eprintln!("Updated soundmini to {target_version}");
+    }
+    Ok(true)
+}
+
+fn restore_previous(compose: &Path, port: u16) -> Result<()> {
+    eprintln!("warning: restoring the previous image");
+    let (ok, _) = docker(&["image", "inspect", &format!("{IMAGE}:previous")], true)?;
+    if !ok {
+        bail!("cannot roll back: no previous image tag");
+    }
+    let (ok, _) = docker(
+        &[
+            "image",
+            "tag",
+            &format!("{IMAGE}:previous"),
+            &format!("{IMAGE}:latest"),
+        ],
+        true,
+    )?;
+    let _ = ok;
+    // Replace the image tag in the rendered compose file and start it again.
+    let rendered = std::fs::read_to_string(compose)?
+        .replace(&format!("{IMAGE}:latest"), &format!("{IMAGE}:previous"));
+    std::fs::write(compose, rendered)?;
+    let (ok, _) = compose_up(compose, false)?;
     if !ok || !wait_ready(port, "") {
         bail!("rollback failed: the container did not become healthy");
     }
-    eprintln!("Rolled back to {previous}.");
+    eprintln!("Rolled back to the previous image.");
     Ok(())
 }
 
-pub fn run_update(cwd: &Path, branch: &str, rollback: bool, force: bool, port: u16) -> Result<()> {
-    for tool in ["git", "docker"] {
-        if super::find_in_path(tool).is_none() {
-            bail!("{tool} was not found in PATH");
-        }
+pub async fn run_update(
+    _cwd: &Path,
+    env_file: &Path,
+    _branch: &str,
+    rollback: bool,
+    force: bool,
+    port: u16,
+    quiet: bool,
+) -> Result<()> {
+    let config = read_config(env_file);
+    let port = if port == 8765 { config.web_port } else { port };
+    if crate::find_in_path("docker").is_none() {
+        bail!("docker was not found in PATH");
     }
-    let (ok, _) = run("docker", &["info"], cwd, true)?;
+    let (ok, _) = docker(&["info"], true)?;
     if !ok {
         bail!("Docker is not available");
     }
+    let compose = compose_path()?;
     if rollback {
-        return restore_previous(cwd, port);
+        if !compose.is_file() {
+            let _ = render_compose_with(env_file, &env_values(env_file))?;
+        }
+        return restore_previous(&compose, port);
     }
-    eprintln!("Fetching origin/{branch}");
-    let (ok, _) = run(
-        "git",
-        &["fetch", "--prune", "--tags", "origin", branch],
-        cwd,
-        false,
-    )?;
-    if !ok {
-        bail!("git fetch failed");
-    }
-    let (_, current) = run("git", &["symbolic-ref", "--short", "HEAD"], cwd, true)?;
-    if current.trim() != branch {
-        bail!(
-            "the working copy is on '{}', not '{branch}'",
-            current.trim()
-        );
-    }
-    eprintln!("Fast-forwarding the working copy");
-    let (ok, _) = run(
-        "git",
-        &["merge", "--ff-only", &format!("origin/{branch}")],
-        cwd,
-        false,
-    )?;
-    if !ok {
-        bail!("git merge --ff-only failed");
-    }
-    let (_, target) = run("git", &["rev-parse", "HEAD"], cwd, true)?;
-    let target = target.trim().to_string();
-    let short = &target[..target.len().min(12)];
-    let version = version_from(cwd, &target);
-    if let Some(deployed) = container_commit(port) {
-        if !force && deployed.starts_with(short) {
-            eprintln!(
-                "Already running {short} (v{version}) - nothing to do. Use --force to recreate."
-            );
-            return Ok(());
+    let Some((tag, asset)) = latest_release() else {
+        bail!("cannot reach GitHub Releases");
+    };
+    let updated = update_utility(&tag, &asset, quiet).await?;
+    let map = env_values(env_file);
+    if let Some(current_tag) = map.get("SOUNDMINI_TAG") {
+        if current_tag.trim() == tag || current_tag.trim() == tag.trim_start_matches('v') {
+            // same tag, still recreate the container below
         }
     }
-    let (ok, _) = compose(cwd, None, &["pull"], false)?;
-    if !ok {
-        bail!("docker compose pull failed");
+    // Pin the rendered compose file to the release tag.
+    let mut rendered_env = map.clone();
+    rendered_env.insert("SOUNDMINI_TAG".to_string(), tag.clone());
+    let compose_file = render_compose_with(env_file, &rendered_env)?;
+    if !quiet {
+        eprintln!("Pulling {IMAGE}:{tag}...");
     }
-    let (ok, _) = run(
-        "docker",
-        &["image", "inspect", &format!("{IMAGE}:latest")],
-        cwd,
+    let _ = docker(
+        &[
+            "image",
+            "tag",
+            &format!("{IMAGE}:latest"),
+            &format!("{IMAGE}:previous"),
+        ],
         true,
-    )?;
-    if ok {
-        let _ = run(
-            "docker",
-            &[
-                "image",
-                "tag",
-                &format!("{IMAGE}:latest"),
-                &format!("{IMAGE}:previous"),
-            ],
-            cwd,
-            true,
-        );
+    );
+    let (ok, _) = docker(&["pull", &format!("{IMAGE}:{tag}")], false)?;
+    if !ok {
+        bail!("docker pull failed for {IMAGE}:{tag}");
     }
-    eprintln!("Recreating the container");
-    let (ok, _) = compose(cwd, None, &["up", "-d", "--no-build"], false)?;
-    if !ok || !wait_ready(port, &target) {
-        restore_previous(cwd, port)?;
+    if !quiet {
+        eprintln!("Recreating the service container...");
+    }
+    let (ok, _) = compose_up(&compose_file, false)?;
+    if !ok {
+        restore_previous(&compose_file, port)?;
+        bail!("docker compose up failed");
+    }
+    if !wait_ready(port, "") {
+        restore_previous(&compose_file, port)?;
         bail!("the new container did not become healthy");
     }
-    eprintln!("Done: v{version} ({short}) is running");
+    if updated {
+        if !quiet {
+            eprintln!("Soundmini updated to {tag}; restart the utility to use it.");
+        }
+    } else if !quiet {
+        eprintln!("Service container is running {tag}");
+    }
+    let _ = force;
     Ok(())
+}
+
+fn render_compose_with(
+    env_file: &Path,
+    map: &std::collections::HashMap<String, String>,
+) -> Result<PathBuf> {
+    let merged: std::collections::HashMap<String, String> =
+        soundmini_core::config::load_env(Some(env_file))
+            .into_iter()
+            .chain(map.iter().map(|(k, v)| (k.clone(), v.clone())))
+            .collect();
+    let get = |key: &str, default: &str| {
+        merged
+            .get(key)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| default.to_string())
+    };
+    let music = get("MUSIC_DIR", "");
+    if music.is_empty() {
+        bail!("MUSIC_DIR is not set in {}", env_file.display());
+    }
+    let data = get("DATA_DIR", "");
+    let data = if data.is_empty() {
+        format!("{}/.soundsave", music.trim_end_matches('/'))
+    } else {
+        data
+    };
+    let text = COMPOSE_TEMPLATE
+        .replace("{{IMAGE}}", IMAGE)
+        .replace("{{TAG}}", &get("SOUNDMINI_TAG", "latest"))
+        .replace("{{BIND}}", &get("SOUNDSAVE_BIND_ADDR", "0.0.0.0"))
+        .replace("{{PORT}}", &get("SOUNDSAVE_PORT", "8765"))
+        .replace("{{MUSIC_DIR}}", &music)
+        .replace("{{DATA_DIR}}", &data)
+        .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
+        .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
+        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
+        .replace("{{PLAYLIST_URL}}", &get("PLAYLIST_URL", ""))
+        .replace("{{YANDEX_TOKEN}}", &get("YANDEX_TOKEN", ""))
+        .replace("{{API_KEY}}", &get("API_KEY", ""));
+    let dir = compose_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let path = compose_path()?;
+    std::fs::write(&path, text)?;
+    Ok(path)
 }

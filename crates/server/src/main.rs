@@ -289,7 +289,7 @@ async fn health() -> Json<Value> {
 
 async fn version() -> Json<Value> {
     let version = env_or_builtin("SOUNDSAVE_VERSION", env!("CARGO_PKG_VERSION"));
-    let commit = std::env::var("SOUNDSAVE_COMMIT").unwrap_or_default();
+    let commit = env_or_builtin("SOUNDSAVE_COMMIT", env!("CARGO_PKG_COMMIT"));
     let short: String = commit.chars().take(7).collect();
     let repo_url = std::env::var("SOUNDSAVE_REPO_URL")
         .unwrap_or_else(|_| "https://github.com/northis/soundmini".to_string());
@@ -877,8 +877,23 @@ async fn fallback() -> Response {
     error_response(StatusCode::NOT_FOUND, "Not found")
 }
 
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const COMMIT: &str = env!("CARGO_PKG_COMMIT");
+
+pub fn print_version() {
+    let version = env_or_builtin("SOUNDSAVE_VERSION", VERSION);
+    let commit = env_or_builtin("SOUNDSAVE_COMMIT", COMMIT);
+    println!("soundmini-server {version} ({commit})");
+    println!("description: Soundmini web player and API for a local music library");
+    println!("source: https://github.com/northis/soundmini");
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        print_version();
+        return Ok(());
+    }
     if std::env::args().any(|a| a == "--healthcheck") {
         let port = Config::load(None, false)
             .map(|c| c.web_port)
