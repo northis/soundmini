@@ -403,18 +403,37 @@ fn render_compose_with(
             .into_iter()
             .chain(map.iter().map(|(k, v)| (k.clone(), v.clone())))
             .collect();
-    let get = |key: &str, default: &str| {
-        merged
+    let get = |key: &str, default: &str| -> String {
+        let value = merged
             .get(key)
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| default.to_string())
+            .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+            .unwrap_or_default();
+        if value.is_empty() {
+            default.to_string()
+        } else {
+            value
+        }
     };
-    let music = get("MUSIC_DIR", "");
+    // ~ is expanded like Config does; Windows separators become forward slashes for compose.
+    let expand = |raw: &str| -> String {
+        let value = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+            match std::env::var_os("USERPROFILE") {
+                Some(home) => format!("{}/{}", std::path::PathBuf::from(home).display(), rest),
+                None => raw.to_string(),
+            }
+        } else {
+            raw.to_string()
+        };
+        value.replace('\\', "/")
+    };
+    let music = expand(&get("MUSIC_DIR", ""));
     if music.is_empty() {
-        bail!("MUSIC_DIR is not set in {}", env_file.display());
+        bail!(
+            "MUSIC_DIR is not set in {}. Set it with `soundmini init --set music-dir --value <absolute path>`.",
+            env_file.display()
+        );
     }
-    let data = get("DATA_DIR", "");
+    let data = expand(&get("DATA_DIR", ""));
     let data = if data.is_empty() {
         format!("{}/.soundsave", music.trim_end_matches('/'))
     } else {
@@ -431,11 +450,37 @@ fn render_compose_with(
         .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
         .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
         .replace("{{PLAYLIST_URL}}", &get("PLAYLIST_URL", ""))
-        .replace("{{YANDEX_TOKEN}}", &get("YANDEX_TOKEN", ""))
-        .replace("{{API_KEY}}", &get("API_KEY", ""));
+        .replace(
+            "{{YANDEX_TOKEN}}",
+            &soundmini_core::config::reveal(&get("YANDEX_TOKEN", "")).unwrap_or_default(),
+        )
+        .replace(
+            "{{API_KEY}}",
+            &soundmini_core::config::reveal(&get("API_KEY", "")).unwrap_or_default(),
+        );
     let dir = compose_dir()?;
     std::fs::create_dir_all(&dir)?;
     let path = compose_path()?;
     std::fs::write(&path, text)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_paths_are_unquoted_and_slashed() {
+        let dir =
+            std::env::temp_dir().join(format!("soundmini-update-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        std::fs::write(&env, "MUSIC_DIR=\"E:\\\\!sound\"\nMAIN_PLAYLIST=Library\n").unwrap();
+        let map = soundmini_core::config::load_env(Some(&env));
+        let rendered = render_compose_with(&env, &map).unwrap();
+        let text = std::fs::read_to_string(&rendered).unwrap();
+        assert!(text.contains("\"E:/!sound:/music\""), "{text}");
+        assert!(text.contains("MAIN_PLAYLIST: \"Library\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
