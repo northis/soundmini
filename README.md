@@ -7,6 +7,16 @@ Host utility and web server for a local music library.
 - `soundmini-server` — web player API and PWA shell for the Docker image.
 - SQLite index schema matches Soundsave (`DATA_DIR/library.sqlite3`).
 
+## Releases
+
+- `soundmini-host-installer-x86_64-pc-windows-msvc.exe` — the Windows host
+  utility. The preferred way to use it is to run it and install it
+  (`soundmini install`); the installed copy is `%LOCALAPPDATA%\Programs\Soundmini\soundmini.exe`,
+  available as `soundmini` from PATH. The file can also be run as a portable
+  exe next to `.env`.
+- `soundmini-srv-x86_64-unknown-linux-musl` — the same code built as the
+  Docker server binary (inside the image it is `/app/soundmini-server`).
+
 ## Build
 
 ```bash
@@ -30,6 +40,10 @@ PATH entry and Start Menu shortcuts (plus an Uninstall shortcut).
 `--allusers` uses the machine PATH and `%ProgramData%\Microsoft\Windows\Start
 Menu\Programs\Soundmini`. `uninstall` removes them; `--allsettings` also
 deletes `.env`.
+
+If the exe is started without arguments and is not installed, it shows the
+command list and offers to install itself. After installation it offers to
+start the installed `soundmini.exe`.
 
 ## Configure
 
@@ -66,7 +80,7 @@ soundmini update [--rollback] [--force] [--port N] [--quiet]
 `sync` downloads new playlist tracks from Yandex Music and uses YouTube Music
 when Yandex gives less than 320 kbps. `backup` writes changed files into
 `BACKUP_DIR` as stored ZIP archives (the first run needs `--since`).
-`update` downloads the latest `soundmini.exe` from GitHub Releases, replaces
+`update` downloads the latest host installer from GitHub Releases, replaces
 itself and recreates the Docker container from
 `ghcr.io/northis/soundmini:<tag>` using the compose template bundled in the exe.
 

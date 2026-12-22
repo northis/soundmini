@@ -22,7 +22,7 @@ fn image() -> String {
         .unwrap_or_else(|| format!("ghcr.io/{}", repo()));
     image.to_lowercase()
 }
-const ASSET: &str = "soundmini-x86_64-pc-windows-msvc.exe";
+const ASSET: &str = "soundmini-host-installer-x86_64-pc-windows-msvc.exe";
 const COMPOSE_TEMPLATE: &str = include_str!("../../../deploy/docker/compose.template.yml");
 
 static CONTAINER_STATE: Mutex<Option<String>> = Mutex::new(None);

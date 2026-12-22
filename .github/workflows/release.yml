@@ -48,10 +48,10 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: soundmini.exe
+            artifact: soundmini-host-installer
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact: soundmini
+            artifact: soundmini-srv
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -84,10 +84,10 @@ jobs:
           mkdir -p dist
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          cp "target/${{ matrix.target }}/release/soundmini$ext" "dist/soundmini-${{ matrix.target }}$ext"
+          cp "target/${{ matrix.target }}/release/soundmini$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
       - uses: actions/upload-artifact@v4
         with:
-          name: soundmini-${{ matrix.target }}
+          name: ${{ matrix.artifact }}-${{ matrix.target }}
           path: dist/*
 
   release:

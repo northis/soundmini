@@ -230,6 +230,20 @@ fn print_status() {
     }
 }
 
+/// Ask a yes/no question; the default is taken when the answer is empty.
+#[cfg(windows)]
+fn ask_yes(prompt: &str, default_yes: bool) -> Result<bool> {
+    print!("{prompt} [{}]: ", if default_yes { "Y/n" } else { "y/N" });
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    let line = win::read_plain_line()?;
+    let line = line.trim().to_lowercase();
+    if line.is_empty() {
+        return Ok(default_yes);
+    }
+    Ok(matches!(line.as_str(), "y" | "yes" | "д" | "да"))
+}
+
 fn finish_interactive() {
     // Double-clicked from Explorer: keep the window so the user can read it.
     #[cfg(windows)]
@@ -258,6 +272,43 @@ async fn main() -> Result<()> {
         }
         if !init::resolve_env_file(None).is_file() {
             println!("No configuration found. Run `soundmini init` to create one.");
+        }
+        // Not installed: offer the install; after it, offer to run the installed copy.
+        #[cfg(windows)]
+        if install::find_install().is_none()
+            && (win::console_is_own() || std::env::var_os("SOUNDMINI_INTERACTIVE").is_some())
+            && ask_yes("Install Soundmini now?", true)?
+        {
+            let options = install::InstallOptions {
+                all_users: false,
+                dir: None,
+                no_shortcuts: false,
+                no_add_path: false,
+                quiet: false,
+                yes: false,
+                env_file: None,
+            };
+            match install::run_install(options, VERSION) {
+                Ok(()) => {
+                    if let Some((dir, _mode, _)) = install::find_install() {
+                        let installed = dir.join("soundmini.exe");
+                        println!("Installed to {}.", dir.display());
+                        if ask_yes(&format!("Run {} now?", installed.display()), true)? {
+                            let status = std::process::Command::new(&installed).status();
+                            match status {
+                                Ok(s) if s.success() => {}
+                                Ok(s) => eprintln!("installed soundmini exited with {s}"),
+                                Err(err) => {
+                                    eprintln!("cannot start {}: {err}", installed.display())
+                                }
+                            }
+                        }
+                    } else {
+                        eprintln!("install finished but the installation was not found");
+                    }
+                }
+                Err(err) => eprintln!("install failed: {err}"),
+            }
         }
         finish_interactive();
         return Ok(());
