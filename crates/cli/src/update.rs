@@ -316,6 +316,7 @@ fn self_replace(download: &Path) -> Result<()> {
 }
 
 /// Schedule the `<exe>.tmp` -> `<exe>` swap for when this process exits.
+#[cfg(windows)]
 pub fn schedule_swap() {
     swap_on_exit();
 }
