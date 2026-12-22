@@ -49,7 +49,10 @@ pub fn read_env_file(path: &Path) -> BTreeMap<String, String> {
                 continue;
             }
             if let Some((key, value)) = line.split_once('=') {
-                map.insert(key.trim().to_string(), value.trim().to_string());
+                map.insert(
+                    key.trim().to_string(),
+                    soundmini_core::config::normalize_value(value),
+                );
             }
         }
     }
@@ -62,9 +65,22 @@ pub fn write_env_file(path: &Path, map: &BTreeMap<String, String>) -> Result<()>
     for key in KNOWN_KEYS {
         if let Some(value) = map.get(*key) {
             if !value.is_empty() {
-                let quote = value.contains(' ') || value.contains('#') || value.contains('"');
+                let value = value.trim();
+                // Always quote values that would be read differently by dotenv: spaces,
+                // a leading quote, a sharp character, or a Windows path (backslashes).
+                let quote = value.contains(' ')
+                    || value.contains('#')
+                    || value.contains('"')
+                    || value.contains('\\')
+                    || value.starts_with('\'');
                 if quote {
-                    text.push_str(&format!("{key}=\"{}\"\n", value.replace('"', "\\\"")));
+                    // Forward slashes in paths: dotenv and YAML treat backslashes as escapes.
+                    let safe: String = if key.ends_with("_DIR") || *key == "YTDLP_COOKIES" {
+                        value.replace('\\', "/")
+                    } else {
+                        value.to_string()
+                    };
+                    text.push_str(&format!("{key}=\"{}\"\n", safe.replace('"', "\\\"")));
                 } else {
                     text.push_str(&format!("{key}={value}\n"));
                 }

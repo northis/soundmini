@@ -118,8 +118,15 @@ enum Command {
         rollback: bool,
         #[arg(long)]
         force: bool,
-        #[arg(long, default_value_t = 8765)]
-        port: u16,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// Start the service container from the published image
+    Start {
+        #[arg(long)]
+        tag: Option<String>,
         #[arg(long)]
         quiet: bool,
     },
@@ -309,7 +316,7 @@ async fn main() -> Result<()> {
         let mut cmd = <Cli as clap::CommandFactory>::command();
         let _ = cmd.print_help();
         println!();
-        print_status();
+        let _ = tokio::task::spawn_blocking(print_status).await;
         if let Some(latest) = update::check_latest_version().await {
             if latest != VERSION {
                 println!("Update available: v{latest} (run `soundmini update`)");
@@ -434,7 +441,8 @@ async fn main() -> Result<()> {
 async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
     match command {
         Command::Status => {
-            print_status();
+            // The status probes docker and HTTP with blocking clients; keep them off the async runtime.
+            tokio::task::spawn_blocking(print_status).await?;
         }
         Command::Install {
             allusers,
@@ -709,6 +717,10 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
                 None => eprintln!("Nothing changed; no archive written"),
             }
         }
+        Command::Start { tag, quiet } => {
+            let env_file = env_file.to_path_buf();
+            tokio::task::spawn_blocking(move || update::run_start(&env_file, tag, quiet)).await??;
+        }
         Command::Update {
             branch,
             rollback,
@@ -718,6 +730,11 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
         } => {
             let env_file = env_file.to_path_buf();
             tokio::task::spawn_blocking(move || {
+                let port = port.unwrap_or_else(|| {
+                    soundmini_core::config::Config::load(Some(&env_file), false)
+                        .map(|c| c.web_port)
+                        .unwrap_or(8765)
+                });
                 update::run_update(&env_file, &branch, rollback, force, port, quiet)
             })
             .await??;

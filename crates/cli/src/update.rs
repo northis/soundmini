@@ -147,9 +147,30 @@ fn container_commit(port: u16) -> Option<String> {
     })
 }
 
+/// `docker inspect` health of the container: "healthy", "starting" or "unhealthy".
+fn docker_health() -> Option<String> {
+    let (ok, text) = docker(
+        &[
+            "inspect",
+            "--format",
+            "{{.State.Health.Status}}",
+            "soundmini",
+        ],
+        true,
+    )
+    .ok()?;
+    if !ok {
+        return None;
+    }
+    Some(text.trim().to_string())
+}
+
 fn wait_ready(port: u16, expected: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(180);
     while Instant::now() < deadline {
+        if docker_health().as_deref() == Some("healthy") {
+            return true;
+        }
         if health(port).is_some() {
             if expected.is_empty() {
                 return true;
@@ -197,7 +218,30 @@ pub fn container_status() -> Option<String> {
         let short: String = commit.chars().take(7).collect();
         out.push_str(&format!(", api v{version} ({short})"));
     } else {
-        out.push_str(", api not answering");
+        // The port proxy may be down; the container log/version file still tells the truth.
+        if let Ok((true, text)) = docker(
+            &["exec", "soundmini", "cat", "/etc/soundmini-release"],
+            true,
+        ) {
+            let version = text
+                .lines()
+                .find_map(|l| l.strip_prefix("VERSION="))
+                .unwrap_or("");
+            let commit = text
+                .lines()
+                .find_map(|l| l.strip_prefix("COMMIT="))
+                .unwrap_or("");
+            let short: String = commit.chars().take(7).collect();
+            if !version.is_empty() {
+                out.push_str(&format!(
+                    ", server v{version} ({short}), api port not answering"
+                ));
+            } else {
+                out.push_str(", api not answering");
+            }
+        } else {
+            out.push_str(", api not answering");
+        }
     }
     Some(out)
 }
@@ -317,6 +361,68 @@ fn find_docker() -> Option<std::path::PathBuf> {
     crate::find_in_path("docker")
 }
 
+/// Pull the image for *tag* and (re)create the service container with the settings
+/// from `.env`. Shared by `start` and `update`.
+fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) -> Result<()> {
+    if find_docker().is_none() {
+        bail!("docker was not found in PATH");
+    }
+    let (ok, _) = docker(&["info"], true)?;
+    if !ok {
+        bail!("Docker is not available");
+    }
+    let mut rendered_env = env_values(env_file);
+    rendered_env.insert("SOUNDMINI_TAG".to_string(), tag.to_string());
+    let compose_file = render_compose_with(env_file, &rendered_env)?;
+    if !quiet {
+        eprintln!("Pulling {}:{tag}...", image());
+    }
+    let _ = docker(
+        &[
+            "image",
+            "tag",
+            &format!("{}:latest", image()),
+            &format!("{}:previous", image()),
+        ],
+        true,
+    );
+    let (ok, _) = docker(&["pull", &format!("{}:{tag}", image())], false)?;
+    if !ok {
+        bail!("docker pull failed for {}:{tag}", image());
+    }
+    if !quiet {
+        eprintln!("Starting the service container...");
+    }
+    let (ok, _) = compose_up(&compose_file, false)?;
+    if !ok {
+        restore_previous(&compose_file, port)?;
+        bail!("docker compose up failed");
+    }
+    if !wait_ready(port, "") {
+        restore_previous(&compose_file, port)?;
+        bail!("the new container did not become healthy");
+    }
+    Ok(())
+}
+
+/// `soundmini start`: run the service container for the installed utility version.
+pub fn run_start(env_file: &Path, tag: Option<String>, quiet: bool) -> Result<()> {
+    let config = read_config(env_file);
+    let tag = tag
+        .or_else(|| {
+            env_values(env_file)
+                .get("SOUNDMINI_TAG")
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+        })
+        .unwrap_or_else(|| format!("v{}", crate::VERSION));
+    run_container(env_file, &tag, config.web_port, quiet)?;
+    if !quiet {
+        eprintln!("Service container is running {tag}");
+    }
+    Ok(())
+}
+
 pub fn run_update(
     env_file: &Path,
     _branch: &str,
@@ -345,44 +451,7 @@ pub fn run_update(
         bail!("cannot reach GitHub Releases");
     };
     let updated = update_utility(&tag, &asset, quiet)?;
-    let map = env_values(env_file);
-    if let Some(current_tag) = map.get("SOUNDMINI_TAG") {
-        if current_tag.trim() == tag || current_tag.trim() == tag.trim_start_matches('v') {
-            // same tag, still recreate the container below
-        }
-    }
-    // Pin the rendered compose file to the release tag.
-    let mut rendered_env = map.clone();
-    rendered_env.insert("SOUNDMINI_TAG".to_string(), tag.clone());
-    let compose_file = render_compose_with(env_file, &rendered_env)?;
-    if !quiet {
-        eprintln!("Pulling {}:{tag}...", image());
-    }
-    let _ = docker(
-        &[
-            "image",
-            "tag",
-            &format!("{}:latest", image()),
-            &format!("{}:previous", image()),
-        ],
-        true,
-    );
-    let (ok, _) = docker(&["pull", &format!("{}:{tag}", image())], false)?;
-    if !ok {
-        bail!("docker pull failed for {}:{tag}", image());
-    }
-    if !quiet {
-        eprintln!("Recreating the service container...");
-    }
-    let (ok, _) = compose_up(&compose_file, false)?;
-    if !ok {
-        restore_previous(&compose_file, port)?;
-        bail!("docker compose up failed");
-    }
-    if !wait_ready(port, "") {
-        restore_previous(&compose_file, port)?;
-        bail!("the new container did not become healthy");
-    }
+    run_container(env_file, &tag, port, quiet)?;
     if updated {
         if !quiet {
             eprintln!("Soundmini updated to {tag}; restart the utility to use it.");
@@ -406,7 +475,7 @@ fn render_compose_with(
     let get = |key: &str, default: &str| -> String {
         let value = merged
             .get(key)
-            .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+            .map(|v| soundmini_core::config::normalize_value(v))
             .unwrap_or_default();
         if value.is_empty() {
             default.to_string()
@@ -424,7 +493,13 @@ fn render_compose_with(
         } else {
             raw.to_string()
         };
-        value.replace('\\', "/")
+        let slashed = value.replace('\\', "/");
+        // A path written with doubled backslashes collapses to single slashes.
+        if slashed.starts_with("//") {
+            slashed
+        } else {
+            slashed.replace("//", "/")
+        }
     };
     let music = expand(&get("MUSIC_DIR", ""));
     if music.is_empty() {

@@ -55,10 +55,9 @@ pub fn env_file_path(env_file: Option<&Path>) -> Option<PathBuf> {
 pub fn load_env(env_file: Option<&Path>) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     if let Some(path) = env_file_path(env_file) {
-        if let Ok(iter) = dotenvy::from_path_iter(&path) {
-            for (k, v) in iter.flatten() {
-                // Keep quotes that survive an inner pair (dotenv leaves "'...'" untouched).
-                map.insert(k, v);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            for (key, value) in parse_env_text(&text) {
+                map.insert(key, value);
             }
         }
     }
@@ -68,9 +67,62 @@ pub fn load_env(env_file: Option<&Path>) -> HashMap<String, String> {
     map
 }
 
+/// Tolerant `.env` parser: unlike dotenvy it does not reject a quoted Windows path
+/// with backslashes (`MUSIC_DIR="E:\!sound"`), which made the whole file unreadable.
+pub fn parse_env_text(text: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let value = parse_env_value(value);
+        entries.push((key.to_string(), value));
+    }
+    entries
+}
+
+/// Parse one `.env` value: strip an optional pair of quotes, keep the rest literally.
+fn parse_env_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 {
+        let first = trimmed.chars().next().unwrap();
+        let last = trimmed.chars().last().unwrap();
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return trimmed[1..trimmed.len() - 1].to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Normalise a raw `.env` value: trim spaces and surrounding quotes, unescape a
+/// quoted Windows path (`\"C:\\Music\"` -> `C:\Music`). A value given without quotes
+/// that still has spaces keeps them (a path like `E:\My Music`).
+pub fn normalize_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+    {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        // Only the quote escape is undone; backslashes stay literal so Windows paths survive.
+        inner.replace("\\\"", "\"")
+    } else {
+        // A stray leading/trailing quote from an unbalanced edit: drop only the quote marks.
+        trimmed.trim_matches(|c| c == '"' || c == '\'').to_string()
+    };
+    unquoted.trim().to_string()
+}
+
 fn get(map: &HashMap<String, String>, name: &str) -> Option<String> {
     map.get(name)
-        .map(|v| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+        .map(|v| normalize_value(v))
         .filter(|v| !v.is_empty())
 }
 

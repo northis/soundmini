@@ -73,3 +73,26 @@ fn backup_writes_stored_zip() {
     assert!(bytes.windows(10).any(|w| w == b"Main/a.mp3"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn quoted_windows_path_is_normalized() {
+    use soundmini_core::config::normalize_value;
+    assert_eq!(normalize_value("\"E:\\!sound\""), "E:\\!sound");
+    assert_eq!(normalize_value("\"E:\\My Music\""), "E:\\My Music");
+    assert_eq!(normalize_value("E:\\!sound"), "E:\\!sound");
+    assert_eq!(normalize_value("E:/!sound"), "E:/!sound");
+    assert_eq!(normalize_value("  \"E:\\!sound\"  "), "E:\\!sound");
+}
+
+#[test]
+fn load_env_reads_quoted_windows_path() {
+    let dir = std::env::temp_dir().join(format!("soundmini-env-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(".env");
+    std::fs::write(&file, "MUSIC_DIR=\"E:\\!sound\"\nMAIN_PLAYLIST=Library\n").unwrap();
+    let map = soundmini_core::config::load_env(Some(&file));
+    let raw = map.get("MUSIC_DIR").cloned().unwrap_or_default();
+    eprintln!("raw = {raw:?}");
+    assert_eq!(soundmini_core::config::normalize_value(&raw), "E:\\!sound");
+    let _ = std::fs::remove_dir_all(&dir);
+}

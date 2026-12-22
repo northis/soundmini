@@ -58,7 +58,9 @@ soundmini init --set token --unset
 ```
 
 Settings live in `.env` next to the exe (installed) or passed with
-`--env-file`. If a command needs settings and `.env` is missing, it runs the
+`--env-file`. Values may be quoted or not (`MUSIC_DIR="E:\!sound"` and
+`MUSIC_DIR=E:/!sound` both work); paths with spaces set without quotes are kept
+as one value. `init` writes paths with forward slashes inside quotes. If a command needs settings and `.env` is missing, it runs the
 `init` wizard first. Console output uses colors (command names, statuses and
 errors); `NO_COLOR` turns them off, `SOUNDMINI_FORCE_COLOR` forces them on. Secrets (`YANDEX_TOKEN`, `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`)
 are stored as `dpapi:<base64>`: encrypted with DPAPI for the current user
@@ -77,15 +79,20 @@ soundmini tags [--playlist NAME] [--apply] [--no-search] [--no-lyrics]
 soundmini scan [--playlist NAME] [--force] [--covers]
 soundmini backup [--since YYYY-MM-DD] [--music-dir DIR] [--backup-dir DIR]
 soundmini snapshot [--label NAME] [--keep N]
+soundmini start [--tag vX.Y.Z] [--quiet]   # pull the version image and start the container
 soundmini update [--rollback] [--force] [--port N] [--quiet]
 ```
 
 `sync` downloads new playlist tracks from Yandex Music and uses YouTube Music
 when Yandex gives less than 320 kbps. `backup` writes changed files into
 `BACKUP_DIR` as stored ZIP archives (the first run needs `--since`).
-`update` downloads the latest host installer from GitHub Releases, replaces
-itself and recreates the Docker container from
-`ghcr.io/northis/soundmini:<tag>` using the compose template bundled in the exe.
+`start` pulls `ghcr.io/northis/soundmini:v<program version>` (or `--tag`) and
+starts the container with the settings from `.env`. `update` downloads the
+latest host installer from GitHub Releases, replaces itself and recreates the
+Docker container from `ghcr.io/northis/soundmini:<tag>` using the compose
+template bundled in the exe. The container gets the `SOUNDSAVE_BIND_ADDR`
+(host interface) and `SOUNDSAVE_PORT` from `.env`; `SOUNDMINI_IMAGE` and
+`SOUNDMINI_TAG` override the image and its tag.
 
 ## Docker
 
