@@ -374,6 +374,7 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     std::fs::write(&download, &bytes)?;
     self_replace(&download)?;
     let _ = std::fs::remove_file(&download);
+    #[cfg(windows)]
     swap_on_exit();
     if !quiet {
         eprintln!(
