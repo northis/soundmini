@@ -141,6 +141,7 @@ impl Config {
         }
 
         let music_dir = music_raw.as_deref().map(expand_user);
+        // TARGET_DIR is created next to MUSIC_DIR when needed, so resolve it first.
         let target_dir = if let Some(raw) = &target_raw {
             expand_user(raw)
         } else if let Some(music) = &music_dir {
@@ -152,8 +153,31 @@ impl Config {
             bail!("TARGET_DIR or MUSIC_DIR is not set");
         };
         let music_dir = music_dir.unwrap_or_else(|| target_dir.clone());
+        if validate_target
+            && music_raw.is_some()
+            && target_raw.is_some()
+            && !target_dir.exists()
+            && music_dir.exists()
+        {
+            // Different normalization (relative vs absolute, \?\ prefix) must not fail here.
+            let music = music_dir
+                .canonicalize()
+                .unwrap_or_else(|_| music_dir.clone());
+            let parent = target_dir
+                .parent()
+                .unwrap_or(&target_dir)
+                .canonicalize()
+                .unwrap_or_else(|_| target_dir.clone());
+            if !parent.starts_with(&music) && parent != music {
+                bail!(
+                    "TARGET_DIR must be inside MUSIC_DIR: {} is not under {}",
+                    target_dir.display(),
+                    music_dir.display()
+                );
+            }
+        }
 
-        if validate_target && music_raw.is_some() && target_raw.is_some() {
+        if validate_target && music_raw.is_some() && target_raw.is_some() && target_dir.exists() {
             let music = music_dir
                 .canonicalize()
                 .unwrap_or_else(|_| music_dir.clone());

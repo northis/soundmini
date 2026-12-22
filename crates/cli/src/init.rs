@@ -164,6 +164,7 @@ pub enum ValueSpec {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct InitOptions {
     pub set: Option<String>,
     pub value: Option<String>,
@@ -438,20 +439,11 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
     }
     write_env_file(env_file, &map)?;
     eprintln!("Configuration saved to {}.", env_file.display());
-    #[cfg(windows)]
-    if !options.yes && ask_yes_default_no("Create missing directories now?")? {
-        let _ = crate::install::ensure_config_dirs(env_file);
+    let created = crate::install::ensure_config_dirs(env_file)?;
+    for dir in &created {
+        eprintln!("Created {}", dir.display());
     }
     Ok(())
-}
-
-fn ask_yes_default_no(prompt: &str) -> Result<bool> {
-    print!("{prompt} [y/N]: ");
-    use std::io::Write;
-    std::io::stdout().flush()?;
-    let line = win::read_plain_line()?;
-    let line = line.trim().to_lowercase();
-    Ok(matches!(line.as_str(), "y" | "yes" | "д" | "да"))
 }
 
 /// Resolve the config path: explicit --env-file, then the installed config, then next to the exe.

@@ -304,12 +304,7 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
     let env_or_ok = options.env_file.clone();
     let source_env =
         env_or_ok.unwrap_or_else(|| current.parent().unwrap_or(Path::new(".")).join(".env"));
-    if !source_env.is_file() {
-        bail!(
-            "no .env found at {}. Copy or create it first (soundmini init).",
-            source_env.display()
-        );
-    }
+    // .env is optional: without it the utility asks for the settings on first start.
     std::fs::create_dir_all(&dir)?;
     let target_exe = dir.join("soundmini.exe");
     let target_env = dir.join(".env");
@@ -318,11 +313,13 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         std::fs::copy(&current, &tmp)?;
         std::fs::rename(&tmp, &target_exe)?;
     }
-    if source_env != target_env {
+    if source_env.is_file() && source_env != target_env {
         std::fs::copy(&source_env, &target_env)?;
     }
-    // The config lives where the install mode says, next to the exe.
-    ensure_config_dirs(&target_env)?;
+    if target_env.is_file() {
+        // The config lives where the install mode says, next to the exe.
+        ensure_config_dirs(&target_env)?;
+    }
     marker_write(&dir, &mode, version, &target_env)?;
     write_install_registry(&mode, &dir, version, &target_exe)?;
     if !options.no_add_path && win::path_add(options.all_users, &dir.to_string_lossy())? {
@@ -344,7 +341,11 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         dir.display(),
         mode.as_str()
     );
-    eprintln!("The .env file is at {}.", target_env.display());
+    if target_env.is_file() {
+        eprintln!("The .env file is at {}.", target_env.display());
+    } else {
+        eprintln!("No .env yet: soundmini will ask for the settings on the first start.");
+    }
     if options.all_users {
         eprintln!("Note: for all-users installs, keep secrets DPAPI-protected (soundmini init --set ...).");
     }

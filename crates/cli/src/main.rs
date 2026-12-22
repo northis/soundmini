@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 mod init;
 mod install;
+mod style;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -29,7 +30,13 @@ pub const COMMIT: &str = match option_env!("SOUNDMINI_COMMIT") {
 };
 
 #[derive(Parser)]
-#[command(name = "soundmini", version = VERSION, about = "Soundmini library utility")]
+#[command(
+    name = "soundmini",
+    version = VERSION,
+    about = "Soundmini library utility",
+    styles = styles(),
+    color = style::clap_color()
+)]
 struct Cli {
     #[arg(long, global = true)]
     env_file: Option<PathBuf>,
@@ -37,6 +44,15 @@ struct Cli {
     verbose: bool,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+fn styles() -> clap::builder::Styles {
+    use clap::builder::styling::{AnsiColor, Styles};
+    Styles::styled()
+        .header(AnsiColor::Magenta.on_default().bold())
+        .usage(AnsiColor::Magenta.on_default().bold())
+        .literal(AnsiColor::Cyan.on_default().bold())
+        .placeholder(AnsiColor::Yellow.on_default())
 }
 
 #[derive(Subcommand)]
@@ -213,21 +229,49 @@ fn tool_status() -> Vec<(String, bool)> {
 }
 
 fn print_status() {
-    println!("Soundmini {VERSION} ({COMMIT})");
+    println!("{} {VERSION} ({COMMIT})", style::accent("Soundmini"));
     #[cfg(windows)]
     match install::find_install() {
-        Some((dir, mode, _)) => println!("Installed: {} ({})", dir.display(), mode.as_str()),
-        None => println!("Not installed (portable run)"),
+        Some((dir, mode, _)) => println!(
+            "{} {} ({})",
+            style::heading("Installed:"),
+            dir.display(),
+            mode.as_str()
+        ),
+        None => println!(
+            "{} {}",
+            style::heading("Installed:"),
+            style::warn("no (portable run)")
+        ),
     }
     #[cfg(not(windows))]
-    println!("Portable run (install/uninstall are Windows-only)");
+    println!(
+        "{} {}",
+        style::heading("Installed:"),
+        style::warn("portable run (install/uninstall are Windows-only)")
+    );
     for (tool, ok) in tool_status() {
-        println!("{tool}: {}", if ok { "available" } else { "NOT FOUND" });
+        let value = if ok {
+            style::ok("available")
+        } else {
+            style::warn("NOT FOUND")
+        };
+        println!("{} {value}", style::heading(&format!("{tool}:")));
     }
     match update::container_status() {
-        Some(state) => println!("Service container: {state}"),
-        None => println!("Service container: not running or Docker is not available"),
+        Some(state) => println!("{} {state}", style::heading("Service container:")),
+        None => println!(
+            "{} {}",
+            style::heading("Service container:"),
+            style::warn("not running or Docker is not available")
+        ),
     }
+}
+
+/// True when there is a console to ask questions on.
+fn interactive_ok() -> bool {
+    std::io::IsTerminal::is_terminal(&std::io::stdin())
+        || std::env::var_os("SOUNDMINI_INTERACTIVE").is_some()
 }
 
 /// Ask a yes/no question; the default is taken when the answer is empty.
@@ -258,6 +302,7 @@ fn finish_interactive() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    style::init();
     let cli = Cli::parse();
     if std::env::args().len() == 1 {
         // Started by double-click: show help, status, update check and keep the window.
@@ -315,11 +360,43 @@ async fn main() -> Result<()> {
     }
     let env_file = init::resolve_env_file(cli.env_file.as_deref());
     let _ = cli.verbose;
-    let result = run(cli.command.unwrap_or(Command::Status), &env_file).await;
+    let command = cli.command.unwrap_or(Command::Status);
+    let needs_config = !matches!(
+        command,
+        Command::Status
+            | Command::Install { .. }
+            | Command::Uninstall { .. }
+            | Command::Init { .. }
+    );
+    if needs_config && !env_file.is_file() {
+        if interactive_ok() {
+            eprintln!(
+                "{} {}",
+                style::warn("No settings found."),
+                format_args!("Creating {} first.", env_file.display())
+            );
+            init::run_init(
+                &env_file,
+                init::InitOptions {
+                    set: None,
+                    value: None,
+                    unset: false,
+                    quiet: false,
+                    yes: false,
+                },
+            )?;
+        } else {
+            return Err(anyhow::anyhow!(
+                "no settings at {}. Run `soundmini init` to create them.",
+                env_file.display()
+            ));
+        }
+    }
+    let result = run(command, &env_file).await;
     match result {
         Ok(()) => Ok(()),
         Err(err) => {
-            eprintln!("error: {err}");
+            eprintln!("{} {err}", style::err("error:"));
             std::process::exit(1);
         }
     }

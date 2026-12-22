@@ -14,8 +14,19 @@ pub struct WebSettings {
     pub main_playlist: Option<String>,
 }
 
+/// Canonicalize, stripping the Windows `\\?\` verbatim prefix so paths compare and join predictably.
 fn resolve(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    strip_verbatim(&resolved)
+}
+
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        let rest = rest.strip_prefix("UNC\\").unwrap_or(rest);
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
 }
 
 impl WebSettings {
@@ -28,8 +39,26 @@ impl WebSettings {
                 .clone()
                 .unwrap_or_else(|| target_dir.join(".soundsave")),
         );
-        if target_dir != music_dir && !target_dir.starts_with(&music_dir) {
-            bail!("TARGET_DIR must be inside MUSIC_DIR");
+        // The target folder may not exist yet; compare the resolved parent then.
+        let music_check = music_dir
+            .canonicalize()
+            .unwrap_or_else(|_| music_dir.clone());
+        let target_check = target_dir
+            .canonicalize()
+            .unwrap_or_else(|_| target_dir.clone());
+        if target_check != music_check && !target_check.starts_with(&music_check) {
+            // When the target does not exist yet, its nearest existing parent must be inside MUSIC_DIR.
+            let mut probe = target_check.clone();
+            while !probe.exists() {
+                match probe.parent() {
+                    Some(parent) => probe = parent.to_path_buf(),
+                    None => break,
+                }
+            }
+            let probe = probe.canonicalize().unwrap_or(probe);
+            if probe != music_check && !probe.starts_with(&music_check) {
+                bail!("TARGET_DIR must be inside MUSIC_DIR");
+            }
         }
         Ok(WebSettings {
             music_dir,

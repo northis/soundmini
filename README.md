@@ -33,7 +33,8 @@ soundmini install --dir D:\Apps\Soundmini
 soundmini uninstall [--allsettings] [--quiet]
 ```
 
-`install` copies `soundmini.exe` and `.env` to the target folder, creates the
+`install` copies `soundmini.exe` and `.env` to the target folder (the `.env` is
+optional: without it the first start asks for the settings), creates the
 directories from `.env` if they are missing, writes the install marker
 `.soundmini-install.json`, the `Software\Soundmini` registry key, the user
 PATH entry and Start Menu shortcuts (plus an Uninstall shortcut).
@@ -57,7 +58,9 @@ soundmini init --set token --unset
 ```
 
 Settings live in `.env` next to the exe (installed) or passed with
-`--env-file`. Secrets (`YANDEX_TOKEN`, `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`)
+`--env-file`. If a command needs settings and `.env` is missing, it runs the
+`init` wizard first. Console output uses colors (command names, statuses and
+errors); `NO_COLOR` turns them off, `SOUNDMINI_FORCE_COLOR` forces them on. Secrets (`YANDEX_TOKEN`, `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`)
 are stored as `dpapi:<base64>`: encrypted with DPAPI for the current user
 (`%LOCALAPPDATA%\Programs` install) or machine-wide (`--allusers`,
 `%ProgramData%\Soundmini\.env`). All paths in `.env` (`MUSIC_DIR`, `DATA_DIR`,
