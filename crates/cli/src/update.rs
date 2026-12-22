@@ -70,8 +70,13 @@ fn compose_path() -> Result<PathBuf> {
 }
 
 fn docker(args: &[&str], capture: bool) -> Result<(bool, String)> {
-    // The Docker CLI can block for a long time while the daemon is starting.
-    let output = docker_with_timeout(args, 8)?;
+    docker_for(args, capture, 8)
+}
+
+fn docker_for(args: &[&str], capture: bool, seconds: u64) -> Result<(bool, String)> {
+    // The Docker CLI can block for a long time while the daemon is starting; longer
+    // operations (pull, compose up on a big library) get their own timeout.
+    let output = docker_with_timeout(args, seconds)?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -106,7 +111,8 @@ fn docker_with_timeout(args: &[&str], seconds: u64) -> Result<std::process::Outp
 }
 
 fn compose_up(compose: &Path, capture: bool) -> Result<(bool, String)> {
-    docker(
+    // The first start reconciles the whole library inside the container: minutes, not seconds.
+    docker_for(
         &[
             "compose",
             "-f",
@@ -116,6 +122,7 @@ fn compose_up(compose: &Path, capture: bool) -> Result<(bool, String)> {
             "--no-build",
         ],
         capture,
+        600,
     )
 }
 
@@ -458,7 +465,7 @@ fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) -> Result<(
         ],
         true,
     );
-    let (ok, _) = docker(&["pull", &format!("{}:{tag}", image())], false)?;
+    let (ok, _) = docker_for(&["pull", &format!("{}:{tag}", image())], false, 900)?;
     if !ok {
         bail!("docker pull failed for {}:{tag}", image());
     }
@@ -617,11 +624,31 @@ fn render_compose_with(
     } else {
         data
     };
+    // Publish the web port on loopback always, plus the configured bind address when it
+    // is a specific interface (e.g. the VPN): the host reaches the site on 127.0.0.1:PORT
+    // and Traefik over the VPN, like PinSaver.
+    let port = get("SOUNDSAVE_PORT", "8765");
+    let bind = get("SOUNDSAVE_BIND_ADDR", "0.0.0.0");
+    let mut ports = String::from("    ports:\n      - \"127.0.0.1:");
+    ports.push_str(&port);
+    ports.push_str(":8765\"");
+    if bind != "127.0.0.1" && bind != "0.0.0.0" && !bind.is_empty() {
+        ports.push_str("\n      - \"");
+        ports.push_str(&bind);
+        ports.push(':');
+        ports.push_str(&port);
+        ports.push_str(":8765\"");
+    } else if bind == "0.0.0.0" {
+        // 0.0.0.0 publishes on every interface; keep it explicit (the port may be
+        // reached from the VPN too).
+        ports.push_str("\n      - \"0.0.0.0:");
+        ports.push_str(&port);
+        ports.push_str(":8765\"");
+    }
     let text = COMPOSE_TEMPLATE
         .replace("{{IMAGE}}", &image())
         .replace("{{TAG}}", &get("SOUNDMINI_TAG", "latest"))
-        .replace("{{BIND}}", &get("SOUNDSAVE_BIND_ADDR", "0.0.0.0"))
-        .replace("{{PORT}}", &get("SOUNDSAVE_PORT", "8765"))
+        .replace("{{PORTS}}", &ports)
         .replace("{{MUSIC_DIR}}", &music)
         .replace("{{DATA_DIR}}", &data)
         .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
@@ -662,12 +689,21 @@ mod tests {
             std::env::temp_dir().join(format!("soundmini-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let env = dir.join(".env");
-        std::fs::write(&env, "MUSIC_DIR=\"E:\\\\!sound\"\nMAIN_PLAYLIST=Library\n").unwrap();
+        std::fs::write(
+            &env,
+            "MUSIC_DIR=\"E:\\\\!sound\"\nMAIN_PLAYLIST=Library\nSOUNDSAVE_PORT=8965\nSOUNDSAVE_BIND_ADDR=10.77.77.12\n",
+        )
+        .unwrap();
         let map = soundmini_core::config::load_env(Some(&env));
         let rendered = render_compose_with(&env, &map).unwrap();
         let text = std::fs::read_to_string(&rendered).unwrap();
         assert!(text.contains("\"E:/!sound:/music\""), "{text}");
         assert!(text.contains("MAIN_PLAYLIST: \"Library\""), "{text}");
+        // The server inside the container must listen on all interfaces, or the
+        // published port cannot reach it.
+        assert!(text.contains("SOUNDSAVE_HOST: 0.0.0.0"), "{text}");
+        assert!(text.contains("\"127.0.0.1:8965:8765\""), "{text}");
+        assert!(text.contains("\"10.77.77.12:8965:8765\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

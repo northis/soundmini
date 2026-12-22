@@ -8,6 +8,8 @@ services:
     ports:
       - "${SOUNDSAVE_BIND_ADDR:-0.0.0.0}:${SOUNDSAVE_PORT:-8765}:8765"
     environment:
+      # listen on all container interfaces so the published ports reach it
+      SOUNDSAVE_HOST: 0.0.0.0
       MUSIC_DIR: /music
       MAIN_PLAYLIST: "${MAIN_PLAYLIST-Main}"
       DATA_DIR: /app/data
