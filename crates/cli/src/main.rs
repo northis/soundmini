@@ -315,6 +315,35 @@ async fn main() -> Result<()> {
                 println!("Update available: v{latest} (run `soundmini update`)");
             }
         }
+        // Installed, but no settings yet: offer the init wizard.
+        #[cfg(windows)]
+        let installed = install::find_install().is_some();
+        #[cfg(not(windows))]
+        let installed = false;
+        if installed && !init::resolve_env_file(None).is_file() && interactive_ok() {
+            println!(
+                "{} {}",
+                style::heading("Settings:"),
+                style::warn("not configured yet")
+            );
+            if ask_yes("Run `soundmini init` now?", true)? {
+                let env_file = init::resolve_env_file(None);
+                let options = init::InitOptions {
+                    set: None,
+                    value: None,
+                    unset: false,
+                    quiet: false,
+                    yes: false,
+                };
+                if let Err(err) = init::run_init(&env_file, options) {
+                    eprintln!("{} {err}", style::err("init failed:"));
+                } else {
+                    println!("Settings saved. Run `soundmini status` or start a command.");
+                }
+            }
+            finish_interactive();
+            return Ok(());
+        }
         if !init::resolve_env_file(None).is_file() {
             println!("No configuration found. Run `soundmini init` to create one.");
         }
