@@ -309,6 +309,11 @@ fn finish_interactive() {
 #[tokio::main]
 async fn main() -> Result<()> {
     style::init();
+    // A previous update left a new exe next to this one: swap it in when we exit.
+    #[cfg(windows)]
+    if update::pending_update_tmp().is_some() {
+        update::schedule_swap();
+    }
     let cli = Cli::parse();
     if std::env::args().len() == 1 {
         // Started by double-click: show help, status, update check and keep the window.

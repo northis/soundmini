@@ -216,7 +216,10 @@ pub fn container_status() -> Option<String> {
         let version = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
         let commit = v.get("commit").and_then(|x| x.as_str()).unwrap_or("");
         let short: String = commit.chars().take(7).collect();
-        out.push_str(&format!(", api v{version} ({short})"));
+        out.push_str(&format!(
+            ", api v{} ({short})",
+            version.trim_start_matches('v')
+        ));
     } else {
         // The port proxy may be down; the container log/version file still tells the truth.
         if let Ok((true, text)) = docker(
@@ -233,8 +236,9 @@ pub fn container_status() -> Option<String> {
                 .unwrap_or("");
             let short: String = commit.chars().take(7).collect();
             if !version.is_empty() {
+                let shown = version.trim_start_matches('v');
                 out.push_str(&format!(
-                    ", server v{version} ({short}), api port not answering"
+                    ", server v{shown} ({short}), api port not answering"
                 ));
             } else {
                 out.push_str(", api not answering");
@@ -280,21 +284,72 @@ pub async fn check_latest_version() -> Option<String> {
         .map(|t| t.trim_start_matches('v').to_string())
 }
 
+/// Path of the pending replacement `soundmini.exe.tmp` next to the current exe.
+pub fn pending_update_tmp() -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    let tmp = tmp_next_to(&current);
+    if tmp.is_file() {
+        Some(tmp)
+    } else {
+        None
+    }
+}
+
+/// `<dir>/<exe name>.tmp` next to *exe* (e.g. `soundmini.exe.tmp`).
+pub fn tmp_next_to(exe: &Path) -> PathBuf {
+    exe.with_file_name(format!(
+        "{}.tmp",
+        exe.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "soundmini.exe".to_string())
+    ))
+}
+
+/// Copy the downloaded exe next to the running one as `<exe>.tmp`. A running
+/// exe cannot replace itself: the swap happens on exit (see `swap_on_exit`) or
+/// on the next start (see `apply_pending_update`).
 fn self_replace(download: &Path) -> Result<()> {
     let current = std::env::current_exe()?;
-    let tmp = current.with_extension("exe.tmp");
+    let tmp = tmp_next_to(&current);
     std::fs::copy(download, &tmp)?;
-    // A running exe cannot replace itself: start a cmd that waits for us to exit.
-    let script = format!(
-        "ping -n 2 127.0.0.1 >nul & move /y \"{}\" \"{}\"",
-        tmp.display(),
-        current.display()
-    );
-    std::process::Command::new("cmd")
-        .args(["/C", &script])
-        .spawn()?;
-    eprintln!("Updated soundmini; restart the command to use the new version.");
     Ok(())
+}
+
+/// Schedule the `<exe>.tmp` -> `<exe>` swap for when this process exits.
+pub fn schedule_swap() {
+    swap_on_exit();
+}
+
+/// Start a detached cmd that waits for this process to exit and then renames
+/// `<exe>.tmp` over `<exe>`. `tasklist` polling is used instead of a fixed sleep
+/// so a slow exit does not leave the old exe in place (the file is locked until
+/// the process is gone).
+#[cfg(windows)]
+fn swap_on_exit() {
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    let Some(tmp) = pending_update_tmp() else {
+        return;
+    };
+    let pid = std::process::id();
+    let script_path = tmp.with_file_name(format!(
+        "{}.cmd",
+        tmp.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let script = format!(
+        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\nif exist \"{tmp}\" move /y \"{tmp}\" \"{current}\"\r\ndel /f /q \"%~f0\"\r\n",
+        tmp = tmp.display(),
+        current = current.display(),
+    );
+    if std::fs::write(&script_path, script).is_err() {
+        return;
+    }
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", &script_path.to_string_lossy()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
@@ -318,8 +373,12 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     let download = cache_dir.join(format!("soundmini-{target_version}.exe"));
     std::fs::write(&download, &bytes)?;
     self_replace(&download)?;
+    let _ = std::fs::remove_file(&download);
+    swap_on_exit();
     if !quiet {
-        eprintln!("Updated soundmini to {target_version}");
+        eprintln!(
+            "Downloaded soundmini {target_version}; it will replace the current exe when this process exits."
+        );
     }
     Ok(true)
 }
@@ -490,7 +549,9 @@ pub fn run_update(
     } else {
         // Updating the utility only: the container is not running, offer to start it.
         if updated && !quiet {
-            eprintln!("Soundmini updated to {tag}; restart the utility to use it.");
+            eprintln!(
+                "Soundmini updated to {tag}; the new version starts in the next terminal command."
+            );
         }
         if crate::ask_yes("Start the service container now?", true)? {
             run_container(env_file, &tag, port, quiet)?;
@@ -583,6 +644,15 @@ fn render_compose_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmp_path_is_next_to_the_exe() {
+        let exe = Path::new(r"C:\Programs\Soundmini\soundmini.exe");
+        assert_eq!(
+            tmp_next_to(exe),
+            Path::new(r"C:\Programs\Soundmini\soundmini.exe.tmp")
+        );
+    }
 
     #[test]
     fn compose_paths_are_unquoted_and_slashed() {
