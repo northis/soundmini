@@ -189,6 +189,53 @@ pub struct InitOptions {
     pub yes: bool,
 }
 
+/// The options asked by the full wizard, in order.
+pub fn wizard_keys() -> [&'static str; 11] {
+    [
+        "playlist",
+        "token",
+        "discogs",
+        "cookies",
+        "music-dir",
+        "main-playlist",
+        "backup-dir",
+        "data-dir",
+        "max-downloads",
+        "site-address",
+        "site-port",
+    ]
+}
+
+/// Options that a new version may expect but an older `.env` does not have yet.
+pub fn missing_settings(map: &BTreeMap<String, String>) -> Vec<&'static str> {
+    [
+        ("MUSIC_DIR", "music-dir"),
+        ("BACKUP_DIR", "backup-dir"),
+        ("SOUNDSAVE_BIND_ADDR", "site-address"),
+        ("SOUNDSAVE_PORT", "site-port"),
+    ]
+    .into_iter()
+    .filter(|(key, _)| map.get(*key).map(|v| v.trim().is_empty()).unwrap_or(true))
+    .map(|(_, name)| name)
+    .collect()
+}
+
+/// Ask only the settings the `.env` is missing (after an update with new options).
+pub fn prompt_missing(env_file: &Path) -> Result<usize> {
+    let mode = detect_mode(env_file);
+    let mut map = read_env_file(env_file);
+    let missing = missing_settings(&map);
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    for key in &missing {
+        prompt_for(key, &mut map, &mode)?;
+    }
+    write_env_file(env_file, &map)?;
+    eprintln!("Saved {}.", env_file.display());
+    Ok(missing.len())
+}
+
 fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Result<()> {
     match key {
         "token" | "YANDEX_TOKEN" => {
@@ -284,6 +331,31 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
             }
             map.insert("MAX_DOWNLOADS".into(), value);
         }
+        "site-port" | "SOUNDSAVE_PORT" => {
+            let default = map
+                .get("SOUNDSAVE_PORT")
+                .cloned()
+                .unwrap_or_else(|| "8765".to_string());
+            let value = ask("Service web port (SOUNDSAVE_PORT)", &default)?;
+            let port: u16 = value.parse().map_err(|_| {
+                anyhow::anyhow!("SOUNDSAVE_PORT must be a port number, got {value}")
+            })?;
+            if port == 0 {
+                bail!("SOUNDSAVE_PORT must be >= 1");
+            }
+            map.insert("SOUNDSAVE_PORT".into(), port.to_string());
+        }
+        "site-address" | "SOUNDSAVE_BIND_ADDR" => {
+            let default = map
+                .get("SOUNDSAVE_BIND_ADDR")
+                .cloned()
+                .unwrap_or_else(|| "0.0.0.0".to_string());
+            let value = ask("Service web address (SOUNDSAVE_BIND_ADDR)", &default)?;
+            if value.is_empty() {
+                bail!("SOUNDSAVE_BIND_ADDR must not be empty");
+            }
+            map.insert("SOUNDSAVE_BIND_ADDR".into(), value);
+        }
         other => bail!("unknown option to set: {other}"),
     }
     Ok(())
@@ -370,6 +442,21 @@ fn set_unattended(
             }
             map.insert("MAX_DOWNLOADS".into(), value.to_string());
         }
+        "site-port" | "SOUNDSAVE_PORT" => {
+            let port: u16 = value.parse().map_err(|_| {
+                anyhow::anyhow!("SOUNDSAVE_PORT must be a port number, got {value}")
+            })?;
+            if port == 0 {
+                bail!("SOUNDSAVE_PORT must be >= 1");
+            }
+            map.insert("SOUNDSAVE_PORT".into(), port.to_string());
+        }
+        "site-address" | "SOUNDSAVE_BIND_ADDR" => {
+            if value.trim().is_empty() {
+                bail!("SOUNDSAVE_BIND_ADDR must not be empty");
+            }
+            map.insert("SOUNDSAVE_BIND_ADDR".into(), value.to_string());
+        }
         other => bail!("unknown option to set: {other}"),
     }
     Ok(())
@@ -387,6 +474,8 @@ fn unset_key(key: &str, map: &mut BTreeMap<String, String>) -> Result<()> {
         "data-dir" | "DATA_DIR" => "DATA_DIR",
         "main-playlist" | "MAIN_PLAYLIST" => "MAIN_PLAYLIST",
         "max-downloads" | "MAX_DOWNLOADS" => "MAX_DOWNLOADS",
+        "site-port" | "SOUNDSAVE_PORT" => "SOUNDSAVE_PORT",
+        "site-address" | "SOUNDSAVE_BIND_ADDR" => "SOUNDSAVE_BIND_ADDR",
         other => bail!("unknown option to unset: {other}"),
     };
     map.remove(actual);
@@ -440,17 +529,7 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
         );
     }
     // Whole wizard: every option one by one.
-    for key in [
-        "playlist",
-        "token",
-        "discogs",
-        "cookies",
-        "music-dir",
-        "main-playlist",
-        "backup-dir",
-        "data-dir",
-        "max-downloads",
-    ] {
+    for key in wizard_keys() {
         prompt_for(key, &mut map, &mode)?;
     }
     write_env_file(env_file, &map)?;
@@ -458,6 +537,29 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
     let created = crate::install::ensure_config_dirs(env_file)?;
     for dir in &created {
         eprintln!("Created {}", dir.display());
+    }
+    // Offer to start the docker container if it is not running yet.
+    offer_start(env_file, options.yes)?;
+    Ok(())
+}
+
+/// Start the service container now? Skipped when Docker is missing or the container runs.
+fn offer_start(env_file: &Path, yes: bool) -> Result<()> {
+    if yes || !crate::interactive_ok() {
+        return Ok(());
+    }
+    if crate::find_in_path("docker").is_none() {
+        eprintln!(
+            "Docker was not found in PATH; start the container later with `soundmini start`."
+        );
+        return Ok(());
+    }
+    if crate::update::container_running() {
+        return Ok(());
+    }
+    if crate::ask_yes("Start the service container now?", true)? {
+        let env_file = env_file.to_path_buf();
+        crate::update::run_start(&env_file, None, false)?;
     }
     Ok(())
 }

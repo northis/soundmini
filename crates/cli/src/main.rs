@@ -276,14 +276,13 @@ fn print_status() {
 }
 
 /// True when there is a console to ask questions on.
-fn interactive_ok() -> bool {
+pub fn interactive_ok() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdin())
         || std::env::var_os("SOUNDMINI_INTERACTIVE").is_some()
 }
 
 /// Ask a yes/no question; the default is taken when the answer is empty.
-#[cfg(windows)]
-fn ask_yes(prompt: &str, default_yes: bool) -> Result<bool> {
+pub fn ask_yes(prompt: &str, default_yes: bool) -> Result<bool> {
     print!("{prompt} [{}]: ", if default_yes { "Y/n" } else { "y/N" });
     use std::io::Write;
     std::io::stdout().flush()?;

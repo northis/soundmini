@@ -357,6 +357,17 @@ fn restore_previous(compose: &Path, port: u16) -> Result<()> {
     Ok(())
 }
 
+/// True when the service container exists and is running.
+pub fn container_running() -> bool {
+    let Ok((ok, text)) = docker(
+        &["inspect", "--format", "{{.State.Running}}", "soundmini"],
+        true,
+    ) else {
+        return false;
+    };
+    ok && text.trim() == "true"
+}
+
 fn find_docker() -> Option<std::path::PathBuf> {
     crate::find_in_path("docker")
 }
@@ -451,13 +462,42 @@ pub fn run_update(
         bail!("cannot reach GitHub Releases");
     };
     let updated = update_utility(&tag, &asset, quiet)?;
-    run_container(env_file, &tag, port, quiet)?;
-    if updated {
-        if !quiet {
+    // New options may have appeared since this .env was written: ask for the missing ones.
+    if !quiet && crate::interactive_ok() {
+        let missing = crate::init::missing_settings(&crate::init::read_env_file(env_file));
+        if !missing.is_empty() {
+            eprintln!(
+                "{} {}",
+                crate::style::heading("Settings:"),
+                crate::style::warn("some options are not set yet")
+            );
+            if crate::ask_yes("Fill in the missing settings now?", true)? {
+                let _ = crate::init::prompt_missing(env_file);
+            }
+        }
+    }
+    let port = {
+        let config = read_config(env_file);
+        if port == 0 {
+            config.web_port
+        } else {
+            port
+        }
+    };
+    let running = container_running();
+    if running || quiet || !crate::interactive_ok() {
+        run_container(env_file, &tag, port, quiet)?;
+    } else {
+        // Updating the utility only: the container is not running, offer to start it.
+        if updated && !quiet {
             eprintln!("Soundmini updated to {tag}; restart the utility to use it.");
         }
-    } else if !quiet {
-        eprintln!("Service container is running {tag}");
+        if crate::ask_yes("Start the service container now?", true)? {
+            run_container(env_file, &tag, port, quiet)?;
+            if !quiet {
+                eprintln!("Service container is running {tag}");
+            }
+        }
     }
     let _ = force;
     Ok(())
