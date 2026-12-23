@@ -403,9 +403,7 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     let _ = std::fs::remove_file(&download);
     cleanup_downloads(&cache_dir);
     if !quiet {
-        eprintln!(
-            "Downloaded soundmini {target_version}; it replaces the current exe now."
-        );
+        eprintln!("Downloaded soundmini {target_version}; it replaces the current exe now.");
     }
     Ok(true)
 }
@@ -753,9 +751,15 @@ pub fn verify_install(quiet: bool) {
         }
         // The uninstall entry is what Windows shows in Apps & features and reads
         // for the Start Menu "Uninstall" item.
-        let registry_ok =
-            crate::win::reg_get(mode.root(), crate::install::UNINSTALL_KEY, "UninstallString").is_some();
-        if !registry_ok && crate::install::write_install_registry(&mode, &dir, version, &exe).is_ok() {
+        let registry_ok = crate::win::reg_get(
+            mode.root(),
+            crate::install::UNINSTALL_KEY,
+            "UninstallString",
+        )
+        .is_some();
+        if !registry_ok
+            && crate::install::write_install_registry(&mode, &dir, version, &exe).is_ok()
+        {
             restored.push("uninstall registry entry".to_string());
         }
         // Shortcuts are rewritten every time: a .lnk can exist yet point nowhere
@@ -860,37 +864,66 @@ fn render_compose_with(
     } else {
         data
     };
-    // Publish the web port on loopback always, plus the configured bind address when it
-    // is a specific interface (e.g. the VPN): the host reaches the site on 127.0.0.1:PORT
-    // and Traefik over the VPN, like PinSaver.
+    // Publish the web port on the configured address; 0.0.0.0 already includes
+    // loopback, and a second loopback entry on the same port makes compose fail
+    // ("address already in use"). A specific interface (the VPN) plus loopback:
+    // the host reaches the site on 127.0.0.1:PORT and Traefik over the VPN.
     let port = get("SOUNDSAVE_PORT", "8765");
     let bind = get("SOUNDSAVE_BIND_ADDR", "0.0.0.0");
-    let mut ports = String::from("    ports:\n      - \"127.0.0.1:");
-    ports.push_str(&port);
-    ports.push_str(":8765\"");
-    if bind != "127.0.0.1" && bind != "0.0.0.0" && !bind.is_empty() {
-        // The VPN address changes between connections: publishing an address this
-        // host does not hold makes `compose up` fail, which also drops the
-        // loopback port. Add it only when it is bindable right now.
-        if bind_address_available(&bind) {
-            ports.push_str("\n      - \"");
-            ports.push_str(&bind);
-            ports.push(':');
-            ports.push_str(&port);
-            ports.push_str(":8765\"");
-        } else {
-            eprintln!(
-                "warning: {} is not an address of this host right now; publishing 127.0.0.1:{port} only",
-                bind
-            );
-        }
-    } else if bind == "0.0.0.0" {
+    let mut ports = String::new();
+    if bind == "0.0.0.0" || bind.is_empty() {
         // 0.0.0.0 publishes on every interface; keep it explicit (the port may be
         // reached from the VPN too).
-        ports.push_str("\n      - \"0.0.0.0:");
+        ports.push_str("    ports:\n      - \"0.0.0.0:");
         ports.push_str(&port);
         ports.push_str(":8765\"");
+    } else {
+        ports.push_str("    ports:\n      - \"127.0.0.1:");
+        ports.push_str(&port);
+        ports.push_str(":8765\"");
+        if bind != "127.0.0.1" {
+            // The VPN address changes between connections: publishing an address this
+            // host does not hold makes `compose up` fail, which also drops the
+            // loopback port. Add it only when it is bindable right now.
+            if bind_address_available(&bind) {
+                ports.push_str("\n      - \"");
+                ports.push_str(&bind);
+                ports.push(':');
+                ports.push_str(&port);
+                ports.push_str(":8765\"");
+            } else {
+                eprintln!(
+                    "warning: {} is not an address of this host right now; publishing 127.0.0.1:{port} only",
+                    bind
+                );
+            }
+        }
     }
+    // The token cannot travel in `.env` when stored as `dpapi:` — the Linux container
+    // has no DPAPI key to reveal it. Decrypt it on the host and mount it as a Docker
+    // secret instead: the plaintext never lands in this file or in `docker inspect`.
+    let dir = compose_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let token = soundmini_core::config::reveal(&get("YANDEX_TOKEN", ""))
+        .or_else(|| soundmini_core::config::reveal(&get("API_KEY", "")));
+    let token_path = dir.join("yandex_token");
+    let secrets = if token.is_some() {
+        let _ = std::fs::write(&token_path, token.as_deref().unwrap_or_default());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+        }
+        "    secrets:\n      - yandex_token".to_string()
+    } else {
+        String::new()
+    };
+    let secrets_top = if token.is_some() {
+        let path = token_path.to_string_lossy().replace('\\', "/");
+        format!("secrets:\n  yandex_token:\n    file: \"{path}\"")
+    } else {
+        String::new()
+    };
     // The secrets stay in .env: compose reads it through env_file, not through this file.
     let env_path = env_file
         .canonicalize()
@@ -907,9 +940,9 @@ fn render_compose_with(
         .replace("{{DATA_DIR}}", &data)
         .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
         .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
-        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"));
-    let dir = compose_dir()?;
-    std::fs::create_dir_all(&dir)?;
+        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
+        .replace("{{SECRETS}}", &secrets)
+        .replace("{{SECRETS_TOP}}", &secrets_top);
     let path = compose_path()?;
     std::fs::write(&path, text)?;
     Ok(path)
@@ -943,6 +976,61 @@ mod tests {
             resolve_start_tag(Some("v0.1.15".into()), Some("v0.1.18".into()), "0.1.18"),
             "v0.1.15"
         );
+    }
+
+    #[test]
+    fn default_bind_publishes_the_port_once() {
+        // 0.0.0.0 already includes loopback; publishing 127.0.0.1 as well made
+        // compose fail with "address already in use".
+        let _guard = COMPOSE_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("soundmini-port-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        std::fs::write(
+            &env,
+            format!("MUSIC_DIR={}\nSOUNDSAVE_PORT=8966\n", dir.display()),
+        )
+        .unwrap();
+        let map = soundmini_core::config::load_env(Some(&env));
+        let rendered = render_compose_with(&env, &map).unwrap();
+        let text = std::fs::read_to_string(&rendered).unwrap();
+        assert!(text.contains("\"0.0.0.0:8966:8765\""), "{text}");
+        assert!(
+            !text.contains("127.0.0.1:8966"),
+            "duplicate loopback port: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_is_mounted_as_a_secret_not_passed_as_env() {
+        // A `dpapi:` value cannot be decrypted inside the Linux container; the host
+        // decrypts it into a file and compose mounts that as a secret.
+        let _guard = COMPOSE_LOCK.lock().unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("soundmini-secret-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        std::fs::write(
+            &env,
+            format!("MUSIC_DIR={}\nYANDEX_TOKEN=plain-token-42\n", dir.display()),
+        )
+        .unwrap();
+        let map = soundmini_core::config::load_env(Some(&env));
+        let rendered = render_compose_with(&env, &map).unwrap();
+        let text = std::fs::read_to_string(&rendered).unwrap();
+        assert!(text.contains("secret"), "{text}");
+        assert!(
+            !text.contains("plain-token-42"),
+            "token leaked into compose: {text}"
+        );
+        let token_file = rendered.parent().unwrap().join("yandex_token");
+        assert_eq!(
+            std::fs::read_to_string(&token_file).unwrap().trim(),
+            "plain-token-42"
+        );
+        let _ = std::fs::remove_file(&token_file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

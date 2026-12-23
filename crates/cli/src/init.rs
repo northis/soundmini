@@ -134,6 +134,28 @@ pub fn detect_mode(_env_file: &Path) -> Mode {
     Mode::User
 }
 
+/// Import a cookies file into the encrypted bundle, replacing whatever was there.
+/// The source file can be deleted afterwards: the bundle is decrypted to a temp
+/// file only while yt-dlp runs.
+fn import_cookies(map: &mut BTreeMap<String, String>, mode: &Mode) -> Result<()> {
+    let path = ask("Path to the cookies file to import", "")?;
+    let path = resolve_abs(&path)?;
+    import_cookies_from(map, mode, &path)
+}
+
+fn import_cookies_from(map: &mut BTreeMap<String, String>, mode: &Mode, path: &Path) -> Result<()> {
+    if !path.is_file() {
+        bail!("cookies file not found: {}", path.display());
+    }
+    let text = std::fs::read_to_string(path)?;
+    let bundle = protect_secret(&text, mode)?;
+    // One source of truth: the bundle wins over a leftover path.
+    map.remove("YTDLP_COOKIES");
+    map.remove("YTDLP_COOKIES_BUNDLE");
+    map.insert("YTDLP_COOKIES_BUNDLE".into(), bundle);
+    Ok(())
+}
+
 fn ask(prompt: &str, default: &str) -> Result<String> {
     if default.is_empty() {
         print!("{prompt}: ");
@@ -268,25 +290,26 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
             }
         }
         "cookies" | "YTDLP_COOKIES" => {
-            let default = map.get("YTDLP_COOKIES").cloned().unwrap_or_default();
-            let value = ask("Path to yt-dlp cookies.txt (or 'bundle')", &default)?;
+            // The cookies file is imported into an encrypted bundle: the file itself
+            // is not needed afterwards (it is decrypted to a temp file only while
+            // yt-dlp runs). Pointing at a new file replaces the bundle.
+            let default = if map.contains_key("YTDLP_COOKIES_BUNDLE") {
+                "set, Enter keeps".to_string()
+            } else {
+                map.get("YTDLP_COOKIES").cloned().unwrap_or_default()
+            };
+            let value = ask("Path to yt-dlp cookies.txt", &default)?;
             let value = value.trim().to_string();
-            if value == "bundle" {
-                let path = ask("Path to the cookies file to import", "")?;
-                let path = resolve_abs(&path)?;
-                if !path.is_file() {
-                    bail!("cookies file not found: {}", path.display());
-                }
-                let text = std::fs::read_to_string(&path)?;
-                let bundle = protect_secret(&text, mode)?;
-                map.remove("YTDLP_COOKIES_BUNDLE");
-                map.insert("YTDLP_COOKIES_BUNDLE".into(), bundle);
-            } else if !value.is_empty() {
+            if value.is_empty() || value == "set, Enter keeps" {
+                // Keep what is there: an existing bundle or a path.
+            } else if value == "bundle" {
+                import_cookies(map, mode)?;
+            } else {
                 let path = resolve_abs(&value)?;
                 if !path.is_file() {
                     bail!("cookies file not found: {}", path.display());
                 }
-                map.insert("YTDLP_COOKIES".into(), path.to_string_lossy().to_string());
+                import_cookies_from(map, mode, &path)?;
             }
         }
         "music-dir" | "MUSIC_DIR" => {
@@ -395,19 +418,14 @@ fn set_unattended(
             map.insert("DISCOGS_TOKEN".into(), protect_secret(value, mode)?);
         }
         "cookies" | "YTDLP_COOKIES" => {
-            if value == "bundle" {
-                bail!("use --set cookies-bundle --value <file> to import a cookies file");
-            }
+            // A path is imported into the encrypted bundle: the file is not needed
+            // after that.
             let path = resolve_abs(value)?;
-            if !path.is_file() {
-                bail!("cookies file not found: {}", path.display());
-            }
-            map.insert("YTDLP_COOKIES".into(), path.to_string_lossy().to_string());
+            import_cookies_from(map, mode, &path)?;
         }
         "cookies-bundle" | "YTDLP_COOKIES_BUNDLE" => {
             let path = resolve_abs(value)?;
-            let text = std::fs::read_to_string(&path)?;
-            map.insert("YTDLP_COOKIES_BUNDLE".into(), protect_secret(&text, mode)?);
+            import_cookies_from(map, mode, &path)?;
         }
         "playlist" | "PLAYLIST_URL" => {
             if !value.contains("music.yandex") || !value.contains("/playlists/") {

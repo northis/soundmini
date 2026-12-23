@@ -141,8 +141,32 @@ pub fn reveal(value: &str) -> Option<String> {
 }
 
 fn get_secret(map: &HashMap<String, String>, name: &str) -> Option<String> {
+    // A Docker secret comes as a file: the container has no DPAPI key, so the host
+    // decrypts the `dpapi:` value and mounts the plaintext at /run/secrets/<name>.
+    if let Some(value) = secret_file(name) {
+        return Some(value);
+    }
     let raw = get(map, name)?;
     reveal(&raw)
+}
+
+/// Read a Docker secret from `/run/secrets/<name>` (or `SOUNDMINI_SECRETS_DIR`),
+/// file name in lower case (`yandex_token`), as the host writes it.
+fn secret_file(name: &str) -> Option<String> {
+    let dir = std::env::var_os("SOUNDMINI_SECRETS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/secrets"));
+    let path = dir.join(name.to_lowercase());
+    if !path.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = normalize_value(text.trim());
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn parse_int(name: &str, raw: Option<String>, default: i64, minimum: i64) -> Result<i64> {
@@ -318,5 +342,26 @@ impl Config {
             bail!("PLAYLIST_URL is not set");
         };
         Ok((token, url))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_file_is_found_by_lowercase_name() {
+        // The host writes the secret as yandex_token; the config asks for
+        // YANDEX_TOKEN. Without the lower-casing the container reported
+        // "sync not configured" while the file was right there.
+        let dir =
+            std::env::temp_dir().join(format!("soundmini-secrets-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("yandex_token"), "tok-42\n").unwrap();
+        std::env::set_var("SOUNDMINI_SECRETS_DIR", &dir);
+        assert_eq!(secret_file("YANDEX_TOKEN").as_deref(), Some("tok-42"));
+        assert_eq!(secret_file("API_KEY"), None);
+        std::env::remove_var("SOUNDMINI_SECRETS_DIR");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

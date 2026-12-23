@@ -255,7 +255,13 @@ fn write_uninstall_verb(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
     };
     let base = format!("Software\\{subkey}");
     win::reg_set(root, &base, "", label, false)?;
-    win::reg_set(root, &base, "Icon", &format!("{},0", exe.to_string_lossy()), false)?;
+    win::reg_set(
+        root,
+        &base,
+        "Icon",
+        &format!("{},0", exe.to_string_lossy()),
+        false,
+    )?;
     win::reg_set(root, &base, "MultiSelectModel", "Single", false)?;
     win::reg_set(root, &format!("{base}\\command"), "", &command, false)?;
     // The shell caches verb lists; notify that associations changed.
@@ -527,7 +533,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("soundmini-dir-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let cleaned = canonical_install_dir(&dir);
-        assert!(!cleaned.to_string_lossy().starts_with(r"\\?\"), "{cleaned:?}");
+        assert!(
+            !cleaned.to_string_lossy().starts_with(r"\\?\"),
+            "{cleaned:?}"
+        );
         assert!(cleaned.is_absolute());
         let _ = std::fs::remove_dir_all(&dir);
     }

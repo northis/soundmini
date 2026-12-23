@@ -274,7 +274,12 @@ pub fn notify_shell(path: &std::path::Path) {
     const SHCNF_PATHW: u32 = 0x0005;
     let wide_path = wide_os(path.as_os_str());
     unsafe {
-        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, wide_path.as_ptr(), std::ptr::null());
+        SHChangeNotify(
+            SHCNE_UPDATEDIR,
+            SHCNF_PATHW,
+            wide_path.as_ptr(),
+            std::ptr::null(),
+        );
     }
 }
 
@@ -658,7 +663,11 @@ pub fn create_shortcut(
         set_work(link, wide_os(plain_path(working_dir).as_os_str()).as_ptr());
         set_desc(link, wide(description).as_ptr());
         if icon.is_file() {
-            set_icon(link, wide_os(plain_path(icon).as_os_str()).as_ptr(), icon_index);
+            set_icon(
+                link,
+                wide_os(plain_path(icon).as_os_str()).as_ptr(),
+                icon_index,
+            );
         }
         let mut persist: *mut c_void = std::ptr::null_mut();
         let hr = query(link, &IID_IPERSIST_FILE, &mut persist);
@@ -705,8 +714,13 @@ mod tests {
     fn plain_path_strips_the_extended_length_prefix() {
         // A shortcut written with `\\?` shows an empty Target in Explorer and
         // cannot be launched by the shell.
-        let cleaned = plain_path(std::path::Path::new(r"\\?\C:\Programs\Soundmini\soundmini.exe"));
-        assert_eq!(cleaned, std::path::Path::new(r"C:\Programs\Soundmini\soundmini.exe"));
+        let cleaned = plain_path(std::path::Path::new(
+            r"\\?\C:\Programs\Soundmini\soundmini.exe",
+        ));
+        assert_eq!(
+            cleaned,
+            std::path::Path::new(r"C:\Programs\Soundmini\soundmini.exe")
+        );
         let clean = std::path::Path::new(r"C:\Programs\Soundmini");
         assert_eq!(plain_path(clean), clean);
     }
