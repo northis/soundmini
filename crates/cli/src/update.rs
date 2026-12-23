@@ -291,79 +291,92 @@ pub async fn check_latest_version() -> Option<String> {
         .map(|t| t.trim_start_matches('v').to_string())
 }
 
-/// Path of the pending replacement `soundmini.exe.tmp` next to the current exe.
-pub fn pending_update_tmp() -> Option<PathBuf> {
+/// Path of the pending replacement `soundmini.exe.new` next to the current exe.
+pub fn pending_update_new() -> Option<PathBuf> {
     let current = std::env::current_exe().ok()?;
-    let tmp = tmp_next_to(&current);
-    if tmp.is_file() {
-        Some(tmp)
+    let new = new_next_to(&current);
+    if new.is_file() {
+        Some(new)
     } else {
         None
     }
 }
 
-/// `<dir>/<exe name>.tmp` next to *exe* (e.g. `soundmini.exe.tmp`).
-pub fn tmp_next_to(exe: &Path) -> PathBuf {
+/// `<dir>/<exe name>.new` next to *exe* (e.g. `soundmini.exe.new`).
+pub fn new_next_to(exe: &Path) -> PathBuf {
+    sibling(exe, "new")
+}
+
+/// `<dir>/<exe name>.old` — the previous exe kept until this process exits.
+pub fn old_next_to(exe: &Path) -> PathBuf {
+    sibling(exe, "old")
+}
+
+fn sibling(exe: &Path, ext: &str) -> PathBuf {
     exe.with_file_name(format!(
-        "{}.tmp",
+        "{}.{ext}",
         exe.file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "soundmini.exe".to_string())
     ))
 }
 
-/// Copy the downloaded exe next to the running one as `<exe>.tmp`. A running
-/// exe cannot replace itself: the swap happens on exit (see `swap_on_exit`) or
-/// on the next start (see `apply_pending_update`).
+/// Copy the downloaded exe next to the running one as `<exe>.new`.
 fn self_replace(download: &Path) -> Result<()> {
     let current = std::env::current_exe()?;
-    let tmp = tmp_next_to(&current);
-    std::fs::copy(download, &tmp)?;
+    std::fs::copy(download, new_next_to(&current))?;
     Ok(())
 }
 
-/// Schedule the `<exe>.tmp` -> `<exe>` swap for when this process exits.
-#[cfg(windows)]
-pub fn schedule_swap() {
-    swap_on_exit();
+/// Swap `<exe>.new` in over the running exe without waiting for this process to
+/// exit: Windows lets a running program be *renamed* (only delete/replace is
+/// denied), so the current exe becomes `<exe>.old` and the new one takes its
+/// place. Does nothing when there is nothing to swap.
+///
+/// Returns true when the exe on disk was replaced.
+pub fn swap_in_new_exe() -> bool {
+    match std::env::current_exe() {
+        Ok(current) => swap_exe(&current),
+        Err(_) => false,
+    }
 }
 
-/// Start a detached cmd that waits for this process to exit and then renames
-/// `<exe>.tmp` over `<exe>`. `tasklist` polling is used instead of a fixed sleep
-/// so a slow exit does not leave the old exe in place (the file is locked until
-/// the process is gone).
-/// Set when `hand_start_to_new_exe` already owns the swap + container start.
-static SWAP_SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn swap_exe(current: &Path) -> bool {
+    let new = new_next_to(current);
+    if !new.is_file() {
+        return false;
+    }
+    let old = old_next_to(current);
+    // A leftover .old from an older run would block the rename.
+    let _ = std::fs::remove_file(&old);
+    if std::fs::rename(current, &old).is_err() {
+        // Some antivirus holds the exe open; leave .new for the retry on the
+        // next start rather than losing the update.
+        return false;
+    }
+    if let Err(err) = std::fs::copy(&new, current) {
+        // Put the old exe back so the program still starts.
+        let _ = std::fs::rename(&old, current);
+        eprintln!("warning: cannot place the new soundmini.exe: {err}");
+        return false;
+    }
+    let _ = std::fs::remove_file(&new);
+    true
+}
 
-#[cfg(windows)]
-fn swap_on_exit() {
-    if SWAP_SCHEDULED.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
+/// Remove `<exe>.old` left behind by a swap. Called on every start: the old
+/// process has exited by then and the file is no longer locked.
+pub fn cleanup_old_exe() {
+    if let Ok(current) = std::env::current_exe() {
+        cleanup_old_next_to(&current);
     }
-    let Ok(current) = std::env::current_exe() else {
-        return;
-    };
-    let Some(tmp) = pending_update_tmp() else {
-        return;
-    };
-    let pid = std::process::id();
-    let script_path = tmp.with_file_name(format!(
-        "{}.cmd",
-        tmp.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let script = format!(
-        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\nif exist \"{tmp}\" move /y \"{tmp}\" \"{current}\"\r\ndel /f /q \"%~f0\"\r\n",
-        tmp = tmp.display(),
-        current = current.display(),
-    );
-    if std::fs::write(&script_path, script).is_err() {
-        return;
+}
+
+fn cleanup_old_next_to(current: &Path) {
+    let old = old_next_to(current);
+    if old.is_file() {
+        let _ = std::fs::remove_file(old);
     }
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", &script_path.to_string_lossy()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
 }
 
 fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
@@ -391,7 +404,7 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     cleanup_downloads(&cache_dir);
     if !quiet {
         eprintln!(
-            "Downloaded soundmini {target_version}; it will replace the current exe when this process exits."
+            "Downloaded soundmini {target_version}; it replaces the current exe now."
         );
     }
     Ok(true)
@@ -534,40 +547,28 @@ fn set_env_tag(env_file: &Path, tag: &str) -> Result<()> {
     Ok(())
 }
 
-/// Hand the container step to the just-replaced exe: the swap script waits for
-/// this process to exit, moves `<exe>.tmp` over `<exe>`, then runs
-/// `<exe> start --tag TAG`. The old process's compose template is never used.
+/// Put the downloaded exe in place and run the container step from it: the new
+/// binary has the fresh compose template and the port logic of this release.
+/// The old exe is renamed to `<exe>.old` and removed on the next start.
 fn hand_start_to_new_exe(env_file: &Path, tag: &str, quiet: bool) -> Result<()> {
-    let current = std::env::current_exe()?;
-    let tmp = tmp_next_to(&current);
-    if !tmp.is_file() {
-        // Nothing to swap (already the same version): run here.
-        return Ok(());
+    if !swap_in_new_exe() {
+        // Nothing to swap (or the swap failed): run the container step here,
+        // with this process's own template.
+        return run_container(env_file, tag, read_config(env_file).web_port, quiet);
     }
-    let pid = std::process::id();
-    let script_path = tmp.with_file_name(format!(
-        "{}.cmd",
-        tmp.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let args = format!(
-        "--env-file \"{}\" start --tag {}{}",
-        env_file.display(),
-        tag,
-        if quiet { " --quiet" } else { "" }
-    );
-    let script = format!(
-        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\nif exist \"{tmp}\" move /y \"{tmp}\" \"{current}\"\r\n\"{current}\" {args}\r\ndel /f /q \"%~f0\"\r\n",
-        tmp = tmp.display(),
-        current = current.display(),
-    );
-    std::fs::write(&script_path, script)?;
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", &script_path.to_string_lossy()])
+    let current = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(&current);
+    cmd.arg("--env-file").arg(env_file);
+    cmd.arg("start").arg("--tag").arg(tag);
+    if quiet {
+        cmd.arg("--quiet");
+    }
+    // Start the new binary detached so it finishes this update (container start,
+    // install check) even after this process exits.
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
-    // The swap script would otherwise be launched twice (swap_on_exit): mark it done.
-    SWAP_SCHEDULED.store(true, std::sync::atomic::Ordering::Relaxed);
+        .spawn()?;
     Ok(())
 }
 
@@ -687,18 +688,19 @@ pub fn run_update(
             || crate::ask_yes("Start the service container now?", true)?;
         if want_container {
             if !quiet {
-                eprintln!("Soundmini {tag} is installed; it will replace this exe and start the container after exit.");
+                eprintln!("Soundmini {tag} is installed; it replaces this exe now and starts the container.");
             }
             hand_start_to_new_exe(env_file, &tag, quiet)?;
-        } else {
-            #[cfg(windows)]
-            swap_on_exit();
+        } else if swap_in_new_exe() {
             if !quiet {
-                eprintln!("Soundmini updated to {tag}; the new version starts in the next terminal command.");
+                eprintln!("Soundmini updated to {tag}.");
             }
+        } else if !quiet {
+            eprintln!(
+                "warning: cannot replace this exe now; the new version is kept and takes over on the next start."
+            );
         }
-        // The swap script renames the exe; the shortcuts still name the same
-        // folder, so recreate them here for the installed copy.
+        // The shortcuts name the same folder, so recreate them for the installed copy.
         verify_install(quiet);
         return Ok(());
     }
@@ -1040,12 +1042,47 @@ mod tests {
     }
 
     #[test]
-    fn tmp_path_is_next_to_the_exe() {
+    fn swap_files_are_next_to_the_exe() {
         let exe = Path::new(r"C:\Programs\Soundmini\soundmini.exe");
         assert_eq!(
-            tmp_next_to(exe),
-            Path::new(r"C:\Programs\Soundmini\soundmini.exe.tmp")
+            new_next_to(exe),
+            Path::new(r"C:\Programs\Soundmini\soundmini.exe.new")
         );
+        assert_eq!(
+            old_next_to(exe),
+            Path::new(r"C:\Programs\Soundmini\soundmini.exe.old")
+        );
+    }
+
+    #[test]
+    fn swap_puts_the_new_exe_in_place_and_keeps_the_old_one() {
+        let dir = std::env::temp_dir().join(format!("soundmini-swap-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("soundmini.exe");
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::write(new_next_to(&exe), "new").unwrap();
+        assert!(swap_exe(&exe));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(old_next_to(&exe)).unwrap(), "old");
+        // .new is consumed; nothing left to swap on the next start.
+        assert!(!new_next_to(&exe).exists());
+        assert!(!swap_exe(&exe));
+        // The old exe goes on the next start, once the previous process exited.
+        cleanup_old_next_to(&exe);
+        assert!(!old_next_to(&exe).exists());
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn swap_keeps_the_old_exe_when_there_is_nothing_to_swap() {
+        let dir = std::env::temp_dir().join(format!("soundmini-swap-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("soundmini.exe");
+        std::fs::write(&exe, "old").unwrap();
+        assert!(!swap_exe(&exe));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

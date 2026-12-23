@@ -314,11 +314,14 @@ fn finish_interactive() {
 #[tokio::main]
 async fn main() -> Result<()> {
     style::init();
-    // A previous update left a new exe next to this one: swap it in when we exit.
+    // A previous update may have left the new exe beside this one (the swap was
+    // blocked, e.g. by antivirus): put it in place now, before doing any work.
     #[cfg(windows)]
-    if update::pending_update_tmp().is_some() {
-        update::schedule_swap();
+    if update::pending_update_new().is_some() {
+        update::swap_in_new_exe();
     }
+    // The exe replaced by an earlier update stays until its process exits.
+    update::cleanup_old_exe();
     let cli = Cli::parse();
     if std::env::args().len() == 1 {
         // Started by double-click: show help, status, update check and keep the window.
