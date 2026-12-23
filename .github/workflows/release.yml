@@ -14,6 +14,9 @@ concurrency:
 
 jobs:
   version:
+    # The release job pushes a cleanup commit after publishing (it drops
+    # RELEASE_NOTES.md): that push must not start another release.
+    if: ${{ !contains(github.event.head_commit.message, 'drop RELEASE_NOTES.md') }}
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}
@@ -117,6 +120,14 @@ jobs:
             gh release create "$TAG" --title "$TAG" --notes-file RELEASE_NOTES.md dist/*
           else
             gh release create "$TAG" --title "$TAG" --generate-notes dist/*
+          fi
+      - name: Remove the consumed release notes
+        run: |
+          set -euo pipefail
+          if [ -f RELEASE_NOTES.md ]; then
+            git rm RELEASE_NOTES.md
+            git commit -m "chore: drop RELEASE_NOTES.md consumed by the release"
+            git push origin HEAD:master
           fi
 
   docker:
