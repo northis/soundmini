@@ -6,15 +6,19 @@ services:
     container_name: soundmini
     restart: unless-stopped
 {{PORTS}}
+    # The host .env is read by compose directly: no secret is written into this file.
+    # The paths inside the container are fixed (the volumes below); everything else
+    # (tokens, playlist, limits, delay) comes from the file.
+    env_file:
+      - "{{ENV_FILE}}"
     environment:
       # listen on all container interfaces so the published ports reach it
       SOUNDSAVE_HOST: 0.0.0.0
+      # the listener inside the container is always 8765; the host port is SOUNDSAVE_PORT
+      SOUNDSAVE_PORT: 8765
       MUSIC_DIR: /music
-      MAIN_PLAYLIST: "{{MAIN_PLAYLIST}}"
       DATA_DIR: /app/data
-      PLAYLIST_URL: "{{PLAYLIST_URL}}"
-      YANDEX_TOKEN: "{{YANDEX_TOKEN}}"
-      API_KEY: "{{API_KEY}}"
+      MAIN_PLAYLIST: "{{MAIN_PLAYLIST}}"
       MAX_DOWNLOADS: "{{MAX_DOWNLOADS}}"
       SOUNDSAVE_DELAY: "{{DELAY}}"
     volumes:

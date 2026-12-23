@@ -87,7 +87,9 @@ soundmini update [--rollback] [--force] [--port N] [--quiet]
 when Yandex gives less than 320 kbps. `backup` writes changed files into
 `BACKUP_DIR` as stored ZIP archives (the first run needs `--since`).
 `start` pulls `ghcr.io/northis/soundmini:v<program version>` (or `--tag`) and
-starts the container with the settings from `.env`. `update` downloads the
+starts the container with the settings from `.env`. The rendered compose file
+in `%LOCALAPPDATA%\Soundmini` holds no secrets: it points `env_file` at the
+real `.env`. `update` downloads the
 latest host installer from GitHub Releases, replaces itself and recreates the
 Docker container from `ghcr.io/northis/soundmini:<tag>` using the compose
 template bundled in the exe. The container gets the `SOUNDSAVE_BIND_ADDR`

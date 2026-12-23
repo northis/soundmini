@@ -388,12 +388,29 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     std::fs::write(&download, &bytes)?;
     self_replace(&download)?;
     let _ = std::fs::remove_file(&download);
+    cleanup_downloads(&cache_dir);
     if !quiet {
         eprintln!(
             "Downloaded soundmini {target_version}; it will replace the current exe when this process exits."
         );
     }
     Ok(true)
+}
+
+/// Remove old downloaded installers and swap scripts left in the cache folder.
+fn cleanup_downloads(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let stale = (name.starts_with("soundmini-") && name.ends_with(".exe"))
+            || (name.ends_with(".tmp"))
+            || (name.ends_with(".cmd"));
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn restore_previous(compose: &Path, port: u16) -> Result<()> {
@@ -700,24 +717,23 @@ fn render_compose_with(
         ports.push_str(&port);
         ports.push_str(":8765\"");
     }
+    // The secrets stay in .env: compose reads it through env_file, not through this file.
+    let env_path = env_file
+        .canonicalize()
+        .unwrap_or_else(|_| env_file.to_path_buf())
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
     let text = COMPOSE_TEMPLATE
         .replace("{{IMAGE}}", &image())
         .replace("{{TAG}}", &get("SOUNDMINI_TAG", "latest"))
         .replace("{{PORTS}}", &ports)
+        .replace("{{ENV_FILE}}", &env_path)
         .replace("{{MUSIC_DIR}}", &music)
         .replace("{{DATA_DIR}}", &data)
         .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
         .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
-        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
-        .replace("{{PLAYLIST_URL}}", &get("PLAYLIST_URL", ""))
-        .replace(
-            "{{YANDEX_TOKEN}}",
-            &soundmini_core::config::reveal(&get("YANDEX_TOKEN", "")).unwrap_or_default(),
-        )
-        .replace(
-            "{{API_KEY}}",
-            &soundmini_core::config::reveal(&get("API_KEY", "")).unwrap_or_default(),
-        );
+        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"));
     let dir = compose_dir()?;
     std::fs::create_dir_all(&dir)?;
     let path = compose_path()?;
@@ -759,6 +775,11 @@ mod tests {
         assert!(text.contains("SOUNDSAVE_HOST: 0.0.0.0"), "{text}");
         assert!(text.contains("\"127.0.0.1:8965:8765\""), "{text}");
         assert!(text.contains("\"10.77.77.12:8965:8765\""), "{text}");
+        assert!(text.contains("SOUNDSAVE_PORT: 8765"), "{text}");
+        // The compose file must not hold secrets: they come from the env_file.
+        assert!(!text.contains("YANDEX_TOKEN:"), "{text}");
+        assert!(!text.contains("API_KEY"), "{text}");
+        assert!(text.contains("env_file:"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
