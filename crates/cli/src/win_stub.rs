@@ -53,8 +53,17 @@ pub fn create_shortcut(
 ) -> Result<()> {
     bail!("Windows only")
 }
-pub fn write_text_atomic(_path: &Path, _text: &str) -> Result<()> {
-    bail!("Windows only")
+pub fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
+    // Same portable write-then-rename as the Windows version: no Win32 API here.
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        path.extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_default()
+    ));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
 }
 pub fn dpapi_protect(_data: &[u8], _machine: bool) -> Result<Vec<u8>> {
     bail!("Windows only")
