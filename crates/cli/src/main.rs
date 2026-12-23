@@ -132,6 +132,11 @@ enum Command {
     },
     /// Show the installation, the tools and the service container
     Status,
+    /// Check the installation (shortcuts, folders, registry) and restore what is missing
+    Doctor {
+        #[arg(long)]
+        quiet: bool,
+    },
     /// Install Soundmini (copy the exe and .env, PATH, shortcuts)
     Install {
         #[arg(long)]
@@ -407,6 +412,7 @@ async fn main() -> Result<()> {
             | Command::Install { .. }
             | Command::Uninstall { .. }
             | Command::Init { .. }
+            | Command::Doctor { .. }
     );
     if needs_config && !env_file.is_file() {
         if interactive_ok() {
@@ -447,6 +453,9 @@ async fn run(command: Command, env_file: &std::path::Path) -> Result<()> {
         Command::Status => {
             // The status probes docker and HTTP with blocking clients; keep them off the async runtime.
             tokio::task::spawn_blocking(print_status).await?;
+        }
+        Command::Doctor { quiet } => {
+            tokio::task::spawn_blocking(move || update::verify_install(quiet)).await?;
         }
         Command::Install {
             allusers,

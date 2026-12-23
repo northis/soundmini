@@ -118,14 +118,16 @@ pub fn find_install() -> Option<(PathBuf, Mode, Value)> {
     for (root, mode) in [(win::HKCU, Mode::User), (win::HKLM, Mode::AllUsers)] {
         if let Some(dir) = win::reg_get(root, REG_KEY, "InstallDir") {
             let dir = PathBuf::from(dir);
-            let marker = dir.join(MARKER_NAME);
-            if marker.is_file() {
-                if let Ok(text) = std::fs::read_to_string(&marker) {
-                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        return Some((dir, mode, value));
-                    }
-                }
-                return Some((dir, mode, Value::Null));
+            // The registry row alone identifies the install: the marker may have
+            // been deleted by hand or by a cleanup tool, and `doctor`/`update`
+            // must still find the copy to restore it.
+            if dir.join("soundmini.exe").is_file() {
+                let marker = dir.join(MARKER_NAME);
+                let value = std::fs::read_to_string(&marker)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .unwrap_or(Value::Null);
+                return Some((dir, mode, value));
             }
         }
     }
@@ -227,7 +229,49 @@ pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
     // The Start Menu keeps a cached list: without this the shortcuts stay
     // invisible until Explorer is restarted.
     win::notify_shell(group.parent().unwrap_or(&group));
+    write_uninstall_verb(mode, dir, exe, env_file)?;
     Ok(())
+}
+
+/// Explorer's shortcut menu: a direct "Uninstall Soundmini" verb that runs the
+/// uninstaller, instead of the Windows 11 item that only opens Settings > Apps
+/// and makes the user find the app in the list.
+///
+/// `.lnk` verbs are global to every shortcut on the machine, so the label names
+/// the app. The built-in Start Menu item cannot be changed: it is synthesised by
+/// the shell from the uninstall registration and always opens Settings on 11.
+fn write_uninstall_verb(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) -> Result<()> {
+    let subkey = "Classes\\SystemFileAssociations\\.lnk\\shell\\SoundminiUninstall";
+    let label = "Uninstall Soundmini";
+    let command = format!(
+        "\"{}\" uninstall --env-file \"{}\"",
+        exe.to_string_lossy(),
+        env_file.to_string_lossy()
+    );
+    // HKCR is the merged view; a user install writes HKCU\Software\Classes (no admin).
+    let root = match mode {
+        Mode::User => win::HKCU,
+        Mode::AllUsers => win::HKLM,
+    };
+    let base = format!("Software\\{subkey}");
+    win::reg_set(root, &base, "", label, false)?;
+    win::reg_set(root, &base, "Icon", &format!("{},0", exe.to_string_lossy()), false)?;
+    win::reg_set(root, &base, "MultiSelectModel", "Single", false)?;
+    win::reg_set(root, &format!("{base}\\command"), "", &command, false)?;
+    // The shell caches verb lists; notify that associations changed.
+    win::notify_shell(dir);
+    Ok(())
+}
+
+fn remove_uninstall_verb(mode: &Mode) {
+    let root = match mode {
+        Mode::User => win::HKCU,
+        Mode::AllUsers => win::HKLM,
+    };
+    win::reg_delete_tree(
+        root,
+        "Software\\Classes\\SystemFileAssociations\\.lnk\\shell\\SoundminiUninstall",
+    );
 }
 
 pub fn remove_shortcuts(mode: &Mode) -> Result<()> {
@@ -311,7 +355,7 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         Some(d) => d,
         None => mode.default_dir()?,
     };
-    let dir = dir.canonicalize().unwrap_or(dir);
+    let dir = canonical_install_dir(&dir);
     let current = exe_path()?;
     let env_or_ok = options.env_file.clone();
     let source_env =
@@ -403,6 +447,7 @@ pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool
     let _ = win::path_remove(use_all, &dir.to_string_lossy());
     win::reg_delete_tree(mode.root(), REG_KEY);
     win::reg_delete_tree(mode.root(), UNINSTALL_KEY);
+    remove_uninstall_verb(&mode);
     let _ = remove_shortcuts(&mode);
     let _ = std::fs::remove_file(dir.join(MARKER_NAME));
     if remove_settings {
@@ -452,6 +497,17 @@ fn ask_yes(prompt: &str) -> Result<bool> {
     ))
 }
 
+/// Canonicalize without the `\\?\` prefix: that extended-length form is valid for
+/// the file APIs but breaks the command line the shell runs for uninstall.
+fn canonical_install_dir(dir: &Path) -> PathBuf {
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let text = canonical.to_string_lossy().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => canonical,
+    }
+}
+
 /// Default config path when nothing is installed: next to the exe.
 pub fn default_env_file() -> PathBuf {
     exe_path()
@@ -467,6 +523,18 @@ pub fn installed_config_path(mode: &Mode) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_dir_has_no_extended_length_prefix() {
+        // `\\?\C:\...` works for file APIs but the shell breaks the uninstall
+        // command line it builds from the registry.
+        let dir = std::env::temp_dir().join(format!("soundmini-dir-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cleaned = canonical_install_dir(&dir);
+        assert!(!cleaned.to_string_lossy().starts_with(r"\\?\"), "{cleaned:?}");
+        assert!(cleaned.is_absolute());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn uncreatable_music_dir_does_not_fail_the_install() {

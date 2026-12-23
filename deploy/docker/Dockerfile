@@ -13,6 +13,16 @@ RUN cargo build --release -p soundmini-server
 
 FROM debian:bookworm-slim
 
+# YouTube Music sync inside the container needs yt-dlp (the host utility used to
+# do it) and ffmpeg (yt-dlp embeds thumbnails and converts audio with it).
+# yt-dlp comes from PyPI: Debian's own package lags behind releases.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg ca-certificates \
+    && pip3 install --no-cache-dir --break-system-packages yt-dlp \
+    && apt-get purge -y python3-pip \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
 ARG SOUNDSAVE_COMMIT=""
 ARG SOUNDSAVE_VERSION=""
 ARG SOUNDSAVE_COMMIT_DATE=""
