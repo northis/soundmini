@@ -224,12 +224,19 @@ pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
         exe,
         0,
     )?;
+    // The Start Menu keeps a cached list: without this the shortcuts stay
+    // invisible until Explorer is restarted.
+    win::notify_shell(group.parent().unwrap_or(&group));
     Ok(())
 }
 
 pub fn remove_shortcuts(mode: &Mode) -> Result<()> {
     let group = mode.start_menu_dir()?;
+    let parent = group.parent().map(PathBuf::from);
     let _ = std::fs::remove_dir_all(&group);
+    if let Some(parent) = parent {
+        win::notify_shell(&parent);
+    }
     Ok(())
 }
 

@@ -111,6 +111,7 @@ extern "system" {
 extern "system" {
     fn ShellExecuteExW(info: *mut ShellExecuteInfoW) -> i32;
     fn IsUserAnAdmin() -> i32;
+    fn SHChangeNotify(event: i32, flags: u32, item1: *const u16, item2: *const u16);
 }
 
 #[link(name = "user32")]
@@ -264,6 +265,17 @@ pub fn reg_get_default(root: *mut c_void, subkey: &str) -> Option<String> {
     let value = reg_query(key, "");
     unsafe { RegCloseKey(key) };
     value
+}
+
+/// Tell the shell a file or folder changed, so the Start Menu rescans it.
+/// Without this the shortcuts sit on disk but the menu keeps its cached list.
+pub fn notify_shell(path: &std::path::Path) {
+    const SHCNE_UPDATEDIR: i32 = 0x0000_1000;
+    const SHCNF_PATHW: u32 = 0x0005;
+    let wide_path = wide_os(path.as_os_str());
+    unsafe {
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW, wide_path.as_ptr(), std::ptr::null());
+    }
 }
 
 pub fn broadcast_environment_change() {
