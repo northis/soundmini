@@ -257,8 +257,13 @@ pub fn ensure_config_dirs(env_file: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
             if !expanded.exists() {
-                std::fs::create_dir_all(&expanded)?;
-                created.push(expanded);
+                // A missing drive (or a path we may not create) must not abort the
+                // install: the shortcut, marker and registry come later, and the
+                // user gets a warning instead of a half-installed program.
+                match std::fs::create_dir_all(&expanded) {
+                    Ok(()) => created.push(expanded),
+                    Err(err) => eprintln!("warning: cannot create {}: {err}", expanded.display()),
+                }
             }
         }
     }
@@ -320,6 +325,8 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         // The config lives where the install mode says, next to the exe.
         ensure_config_dirs(&target_env)?;
     }
+    // Record the install before the optional steps (PATH, shortcuts): a failure in
+    // one of them must not leave an exe the utility no longer recognizes as installed.
     marker_write(&dir, &mode, version, &target_env)?;
     write_install_registry(&mode, &dir, version, &target_exe)?;
     if !options.no_add_path && win::path_add(options.all_users, &dir.to_string_lossy())? {
@@ -330,11 +337,16 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         );
     }
     if !options.no_shortcuts {
-        create_shortcuts(&mode, &dir, &target_exe, &target_env)?;
-        eprintln!(
-            "Created Start Menu shortcuts in {}",
-            mode.start_menu_dir()?.display()
-        );
+        match create_shortcuts(&mode, &dir, &target_exe, &target_env) {
+            Ok(()) => eprintln!(
+                "Created Start Menu shortcuts in {}",
+                mode.start_menu_dir()?.display()
+            ),
+            Err(err) => eprintln!(
+                "warning: cannot create Start Menu shortcuts: {err}. Run `soundmini install` again, or create them by hand for {}.",
+                target_exe.display()
+            ),
+        }
     }
     eprintln!(
         "Installed Soundmini {version} to {} ({})",
@@ -443,4 +455,24 @@ pub fn default_env_file() -> PathBuf {
 
 pub fn installed_config_path(mode: &Mode) -> Result<PathBuf> {
     Ok(mode.config_dir()?.join(".env"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uncreatable_music_dir_does_not_fail_the_install() {
+        // A music folder on a drive that is not mounted must warn, not abort:
+        // aborting is what left installs without shortcuts and without a marker.
+        let dir =
+            std::env::temp_dir().join(format!("soundmini-install-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        // Z: is not a drive on any CI host, so create_dir_all fails there.
+        std::fs::write(&env, "MUSIC_DIR=Z:\\!nope\\sound\nSOUNDSAVE_PORT=8965\n").unwrap();
+        let created = ensure_config_dirs(&env).unwrap();
+        assert!(created.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

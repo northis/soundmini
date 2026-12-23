@@ -502,6 +502,35 @@ fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) -> Result<(
         restore_previous(&compose_file, port)?;
         bail!("the new container did not become healthy");
     }
+    // The rendered compose now names the tag that actually runs; keep `.env` in
+    // step so a later `start` (or a restart of the container) uses the same one
+    // instead of a stale pin left by an older release.
+    let _ = set_env_tag(env_file, tag);
+    Ok(())
+}
+
+/// Rewrite only the `SOUNDMINI_TAG` line of `.env`, keeping every other line.
+fn set_env_tag(env_file: &Path, tag: &str) -> Result<()> {
+    let text = std::fs::read_to_string(env_file)?;
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in text.lines() {
+        let key = line.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
+        if key == "SOUNDMINI_TAG" {
+            if !replaced {
+                lines.push(format!("SOUNDMINI_TAG={tag}"));
+                replaced = true;
+            }
+            continue;
+        }
+        lines.push(line.to_string());
+    }
+    if !replaced {
+        lines.push(format!("SOUNDMINI_TAG={tag}"));
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    crate::win::write_text_atomic(env_file, &out)?;
     Ok(())
 }
 
@@ -543,21 +572,59 @@ fn hand_start_to_new_exe(env_file: &Path, tag: &str, quiet: bool) -> Result<()> 
 }
 
 /// `soundmini start`: run the service container for the installed utility version.
+///
+/// The tag is the newest of: an explicit `--tag`, the `SOUNDMINI_TAG` the last
+/// update wrote into `.env`, and the version of this binary. A stale
+/// `SOUNDMINI_TAG` (left behind by an interrupted update) must not pull the
+/// container back to an older release.
 pub fn run_start(env_file: &Path, tag: Option<String>, quiet: bool) -> Result<()> {
     let config = read_config(env_file);
-    let tag = tag
-        .or_else(|| {
-            env_values(env_file)
-                .get("SOUNDMINI_TAG")
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-        })
-        .unwrap_or_else(|| format!("v{}", crate::VERSION));
+    let env_tag = env_values(env_file)
+        .get("SOUNDMINI_TAG")
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let tag = resolve_start_tag(tag, env_tag, crate::VERSION);
     run_container(env_file, &tag, config.web_port, quiet)?;
     if !quiet {
         eprintln!("Service container is running {tag}");
     }
     Ok(())
+}
+
+/// Pick the tag for the container: an explicit one wins; otherwise the highest
+/// of the `.env` tag and this binary's version, so a stale pin left by an
+/// interrupted update cannot pull the container back to an older release.
+fn resolve_start_tag(
+    explicit: Option<String>,
+    env_tag: Option<String>,
+    binary_version: &str,
+) -> String {
+    if let Some(tag) = explicit {
+        let tag = tag.trim().to_string();
+        if !tag.is_empty() {
+            return tag;
+        }
+    }
+    let from_binary = format!("v{}", binary_version.trim_start_matches('v'));
+    match env_tag {
+        Some(tag) if compare_tags(&tag, &from_binary) != std::cmp::Ordering::Less => tag,
+        _ => from_binary,
+    }
+}
+
+/// Compare two release tags as dot-separated numbers, ignoring a leading `v`.
+fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(tag: &str) -> Vec<u64> {
+        tag.trim_start_matches('v')
+            .split(['.', '-', '+'])
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    }
+    let (mut a, mut b) = (parts(a), parts(b));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a.cmp(&b)
 }
 
 pub fn run_update(
@@ -630,6 +697,9 @@ pub fn run_update(
                 eprintln!("Soundmini updated to {tag}; the new version starts in the next terminal command.");
             }
         }
+        // The swap script renames the exe; the shortcuts still name the same
+        // folder, so recreate them here for the installed copy.
+        repair_shortcuts(quiet);
         return Ok(());
     }
     let running = container_running();
@@ -643,6 +713,39 @@ pub fn run_update(
     }
     let _ = force;
     Ok(())
+}
+
+/// Recreate the Start Menu shortcuts of an installed copy. An update replaces the
+/// exe, so shortcuts that were missing (or pointed at an old folder) must exist
+/// again afterwards.
+pub fn repair_shortcuts(quiet: bool) {
+    #[cfg(windows)]
+    {
+        let Some((dir, mode, _)) = crate::install::find_install() else {
+            return;
+        };
+        let exe = dir.join("soundmini.exe");
+        if !exe.is_file() {
+            return;
+        }
+        let env = dir.join(".env");
+        if let Err(err) = crate::install::create_shortcuts(&mode, &dir, &exe, &env) {
+            if !quiet {
+                eprintln!("warning: cannot recreate Start Menu shortcuts: {err}");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = quiet;
+}
+
+/// True when *addr* (an IP literal) can be bound on this host right now.
+fn bind_address_available(addr: &str) -> bool {
+    let Ok(ip) = addr.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    // Port 0: the OS picks a free port; we only ask whether the address exists.
+    std::net::TcpListener::bind(std::net::SocketAddr::new(ip, 0)).is_ok()
 }
 
 fn render_compose_with(
@@ -705,11 +808,21 @@ fn render_compose_with(
     ports.push_str(&port);
     ports.push_str(":8765\"");
     if bind != "127.0.0.1" && bind != "0.0.0.0" && !bind.is_empty() {
-        ports.push_str("\n      - \"");
-        ports.push_str(&bind);
-        ports.push(':');
-        ports.push_str(&port);
-        ports.push_str(":8765\"");
+        // The VPN address changes between connections: publishing an address this
+        // host does not hold makes `compose up` fail, which also drops the
+        // loopback port. Add it only when it is bindable right now.
+        if bind_address_available(&bind) {
+            ports.push_str("\n      - \"");
+            ports.push_str(&bind);
+            ports.push(':');
+            ports.push_str(&port);
+            ports.push_str(":8765\"");
+        } else {
+            eprintln!(
+                "warning: {} is not an address of this host right now; publishing 127.0.0.1:{port} only",
+                bind
+            );
+        }
     } else if bind == "0.0.0.0" {
         // 0.0.0.0 publishes on every interface; keep it explicit (the port may be
         // reached from the VPN too).
@@ -746,6 +859,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn start_tag_never_goes_back_from_a_stale_pin() {
+        // The .env pin left by an interrupted update must not pull the container
+        // back to an older release than the installed binary.
+        assert_eq!(
+            resolve_start_tag(None, Some("v0.1.15".into()), "0.1.18"),
+            "v0.1.18"
+        );
+        // A pin newer than the binary is kept.
+        assert_eq!(
+            resolve_start_tag(None, Some("v0.1.20".into()), "0.1.18"),
+            "v0.1.20"
+        );
+        // No pin: the binary version.
+        assert_eq!(resolve_start_tag(None, None, "0.1.18"), "v0.1.18");
+        // An explicit --tag always wins (rollback, pinning by hand).
+        assert_eq!(
+            resolve_start_tag(Some("v0.1.15".into()), Some("v0.1.18".into()), "0.1.18"),
+            "v0.1.15"
+        );
+    }
+
+    #[test]
+    fn set_env_tag_rewrites_only_that_line() {
+        let dir = std::env::temp_dir().join(format!("soundmini-tag-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        std::fs::write(
+            &env,
+            "MUSIC_DIR=E:/!sound\nSOUNDMINI_TAG=v0.1.15\nYANDEX_TOKEN=secret\n",
+        )
+        .unwrap();
+        set_env_tag(&env, "v0.1.18").unwrap();
+        let text = std::fs::read_to_string(&env).unwrap();
+        assert!(text.contains("SOUNDMINI_TAG=v0.1.18"), "{text}");
+        assert!(!text.contains("v0.1.15"), "{text}");
+        assert!(text.contains("YANDEX_TOKEN=secret"), "{text}");
+        assert_eq!(text.matches("SOUNDMINI_TAG=").count(), 1, "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tmp_path_is_next_to_the_exe() {
         let exe = Path::new(r"C:\Programs\Soundmini\soundmini.exe");
         assert_eq!(
@@ -773,8 +927,11 @@ mod tests {
         // The server inside the container must listen on all interfaces, or the
         // published port cannot reach it.
         assert!(text.contains("SOUNDSAVE_HOST: 0.0.0.0"), "{text}");
+        // Loopback is always published, even when the VPN address is not on this host.
         assert!(text.contains("\"127.0.0.1:8965:8765\""), "{text}");
-        assert!(text.contains("\"10.77.77.12:8965:8765\""), "{text}");
+        if bind_address_available("10.77.77.12") {
+            assert!(text.contains("\"10.77.77.12:8965:8765\""), "{text}");
+        }
         assert!(text.contains("SOUNDSAVE_PORT: 8765"), "{text}");
         // The compose file must not hold secrets: they come from the env_file.
         assert!(!text.contains("YANDEX_TOKEN:"), "{text}");

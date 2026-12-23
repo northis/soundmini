@@ -138,7 +138,7 @@ jobs:
           push: true
           build-args: |
             SOUNDSAVE_COMMIT=${{ github.sha }}
-            SOUNDSAVE_VERSION=${{ needs.version.outputs.tag }}
+            SOUNDSAVE_VERSION=${{ needs.version.outputs.version }}
             SOUNDSAVE_COMMIT_DATE=${{ github.event.head_commit.timestamp }}
             SOUNDSAVE_REPO=${{ github.repository }}
           tags: |

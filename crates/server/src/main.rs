@@ -288,7 +288,10 @@ async fn health() -> Json<Value> {
 }
 
 async fn version() -> Json<Value> {
+    // SOUNDSAVE_VERSION is set from the release tag (`v0.1.18`); keep the bare
+    // number so `tag`/`version` never come out as `vv0.1.18`.
     let version = env_or_builtin("SOUNDSAVE_VERSION", env!("CARGO_PKG_VERSION"));
+    let version = version.trim_start_matches('v').to_string();
     let commit = env_or_builtin("SOUNDSAVE_COMMIT", env!("CARGO_PKG_COMMIT"));
     let short: String = commit.chars().take(7).collect();
     // The repo baked in at build time is the fork that built this binary.
