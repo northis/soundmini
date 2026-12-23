@@ -332,8 +332,14 @@ pub fn schedule_swap() {
 /// `<exe>.tmp` over `<exe>`. `tasklist` polling is used instead of a fixed sleep
 /// so a slow exit does not leave the old exe in place (the file is locked until
 /// the process is gone).
+/// Set when `hand_start_to_new_exe` already owns the swap + container start.
+static SWAP_SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(windows)]
 fn swap_on_exit() {
+    if SWAP_SCHEDULED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let Ok(current) = std::env::current_exe() else {
         return;
     };
@@ -382,8 +388,6 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     std::fs::write(&download, &bytes)?;
     self_replace(&download)?;
     let _ = std::fs::remove_file(&download);
-    #[cfg(windows)]
-    swap_on_exit();
     if !quiet {
         eprintln!(
             "Downloaded soundmini {target_version}; it will replace the current exe when this process exits."
@@ -484,6 +488,43 @@ fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) -> Result<(
     Ok(())
 }
 
+/// Hand the container step to the just-replaced exe: the swap script waits for
+/// this process to exit, moves `<exe>.tmp` over `<exe>`, then runs
+/// `<exe> start --tag TAG`. The old process's compose template is never used.
+fn hand_start_to_new_exe(env_file: &Path, tag: &str, quiet: bool) -> Result<()> {
+    let current = std::env::current_exe()?;
+    let tmp = tmp_next_to(&current);
+    if !tmp.is_file() {
+        // Nothing to swap (already the same version): run here.
+        return Ok(());
+    }
+    let pid = std::process::id();
+    let script_path = tmp.with_file_name(format!(
+        "{}.cmd",
+        tmp.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let args = format!(
+        "--env-file \"{}\" start --tag {}{}",
+        env_file.display(),
+        tag,
+        if quiet { " --quiet" } else { "" }
+    );
+    let script = format!(
+        "@echo off\r\n:wait\r\ntasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul && (ping -n 2 127.0.0.1 >nul & goto wait)\r\nif exist \"{tmp}\" move /y \"{tmp}\" \"{current}\"\r\n\"{current}\" {args}\r\ndel /f /q \"%~f0\"\r\n",
+        tmp = tmp.display(),
+        current = current.display(),
+    );
+    std::fs::write(&script_path, script)?;
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", &script_path.to_string_lossy()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    // The swap script would otherwise be launched twice (swap_on_exit): mark it done.
+    SWAP_SCHEDULED.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
 /// `soundmini start`: run the service container for the installed utility version.
 pub fn run_start(env_file: &Path, tag: Option<String>, quiet: bool) -> Result<()> {
     let config = read_config(env_file);
@@ -552,21 +593,35 @@ pub fn run_update(
             port
         }
     };
+    // When the utility itself was replaced, the compose template and the port logic in
+    // *this* process are the old ones. Run the container step through the new exe.
+    if updated {
+        let running = container_running();
+        let want_container = running
+            || quiet
+            || !crate::interactive_ok()
+            || crate::ask_yes("Start the service container now?", true)?;
+        if want_container {
+            if !quiet {
+                eprintln!("Soundmini {tag} is installed; it will replace this exe and start the container after exit.");
+            }
+            hand_start_to_new_exe(env_file, &tag, quiet)?;
+        } else {
+            #[cfg(windows)]
+            swap_on_exit();
+            if !quiet {
+                eprintln!("Soundmini updated to {tag}; the new version starts in the next terminal command.");
+            }
+        }
+        return Ok(());
+    }
     let running = container_running();
     if running || quiet || !crate::interactive_ok() {
         run_container(env_file, &tag, port, quiet)?;
-    } else {
-        // Updating the utility only: the container is not running, offer to start it.
-        if updated && !quiet {
-            eprintln!(
-                "Soundmini updated to {tag}; the new version starts in the next terminal command."
-            );
-        }
-        if crate::ask_yes("Start the service container now?", true)? {
-            run_container(env_file, &tag, port, quiet)?;
-            if !quiet {
-                eprintln!("Service container is running {tag}");
-            }
+    } else if crate::ask_yes("Start the service container now?", true)? {
+        run_container(env_file, &tag, port, quiet)?;
+        if !quiet {
+            eprintln!("Service container is running {tag}");
         }
     }
     let _ = force;
