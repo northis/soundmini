@@ -185,6 +185,11 @@ async fn download_yandex(
     }
 }
 
+/// True when yt-dlp is on PATH (the host has it; the container does not).
+fn yt_available() -> bool {
+    soundmini_ytmusic::which("yt-dlp").is_some()
+}
+
 async fn download_yt(
     track: &Track,
     destination: &Path,
@@ -467,7 +472,9 @@ pub async fn run_sync(
         let best = choose_best_download_info(&infos);
         let mut temporary: Option<PathBuf> = None;
         if let Some(info) = best {
-            if is_320(info) {
+            // Without yt-dlp on PATH (the container has none) the YouTube Music
+            // fallback cannot run at all: take the Yandex stream straight away.
+            if is_320(info) || !yt_available() {
                 temporary = download_yandex(&client, track, &target_dir, info).await;
             } else {
                 eprintln!(

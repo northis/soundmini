@@ -21,11 +21,9 @@ services:
       MAIN_PLAYLIST: "{{MAIN_PLAYLIST}}"
       MAX_DOWNLOADS: "{{MAX_DOWNLOADS}}"
       SOUNDSAVE_DELAY: "{{DELAY}}"
-{{COOKIES_ENV}}
     volumes:
       - "{{MUSIC_DIR}}:/music"
       - "{{DATA_DIR}}:/app/data"
-{{COOKIES_VOLUME}}
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 10s

@@ -66,7 +66,9 @@ errors); `NO_COLOR` turns them off, `SOUNDMINI_FORCE_COLOR` forces them on. Secr
 are stored as `dpapi:<base64>`: encrypted with DPAPI for the current user
 (`%LOCALAPPDATA%\Programs` install) or machine-wide (`--allusers`,
 `%ProgramData%\Soundmini\.env`). All paths in `.env` (`MUSIC_DIR`, `DATA_DIR`,
-`BACKUP_DIR`) must be absolute. `yt-dlp` and `ffmpeg` must be on `PATH`.
+`BACKUP_DIR`) must be absolute. `yt-dlp` and `ffmpeg` must be on the host
+`PATH` for the YouTube Music fallback (a lower-bitrate Yandex track); the
+server container downloads from Yandex by itself and needs neither.
 
 ## Commands
 

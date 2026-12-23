@@ -13,14 +13,13 @@ RUN cargo build --release -p soundmini-server
 
 FROM debian:bookworm-slim
 
-# YouTube Music sync inside the container needs yt-dlp (the host utility used to
-# do it) and ffmpeg (yt-dlp embeds thumbnails and converts audio with it).
-# yt-dlp comes from PyPI: Debian's own package lags behind releases.
+# Sync from Yandex Music is pure Rust (HTTP + lofty for tags): no yt-dlp, no
+# ffmpeg, no Python in here. The lower-bitrate fallback that needs yt-dlp and
+# ffmpeg stays on the host (`soundmini sync`); the server falls back to the
+# Yandex stream by itself when those tools are absent.
+# ca-certificates is required: rustls reads the system trust store.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 python3-pip ffmpeg ca-certificates \
-    && pip3 install --no-cache-dir --break-system-packages yt-dlp \
-    && apt-get purge -y python3-pip \
-    && apt-get autoremove -y \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 ARG SOUNDSAVE_COMMIT=""

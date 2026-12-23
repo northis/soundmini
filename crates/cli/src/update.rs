@@ -891,26 +891,6 @@ fn render_compose_with(
         ports.push_str(&port);
         ports.push_str(":8765\"");
     }
-    // YouTube Music downloads inside the container need yt-dlp's cookie file (YouTube
-    // asks for a signed-in session). The host path is mounted at a fixed container
-    // path and YTDLP_COOKIES points there: the path in .env is a Windows path that
-    // does not exist inside the container.
-    let cookies_host = expand(&get("YTDLP_COOKIES", ""));
-    let cookies_path = if cookies_host.is_empty() || !Path::new(&cookies_host).is_file() {
-        String::new()
-    } else {
-        "/app/data/cookies.txt".to_string()
-    };
-    let cookies_env = if cookies_path.is_empty() {
-        String::new()
-    } else {
-        format!("      YTDLP_COOKIES: \"{cookies_path}\"")
-    };
-    let cookies_volume = if cookies_path.is_empty() {
-        String::new()
-    } else {
-        format!("      - \"{cookies_host}:/app/data/cookies.txt:ro\"")
-    };
     // The secrets stay in .env: compose reads it through env_file, not through this file.
     let env_path = env_file
         .canonicalize()
@@ -927,9 +907,7 @@ fn render_compose_with(
         .replace("{{DATA_DIR}}", &data)
         .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
         .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
-        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
-        .replace("{{COOKIES_ENV}}", &cookies_env)
-        .replace("{{COOKIES_VOLUME}}", &cookies_volume);
+        .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"));
     let dir = compose_dir()?;
     std::fs::create_dir_all(&dir)?;
     let path = compose_path()?;
@@ -983,61 +961,6 @@ mod tests {
         assert!(!text.contains("v0.1.15"), "{text}");
         assert!(text.contains("YANDEX_TOKEN=secret"), "{text}");
         assert_eq!(text.matches("SOUNDMINI_TAG=").count(), 1, "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cookies_file_is_mounted_into_the_container() {
-        let _guard = COMPOSE_LOCK.lock().unwrap();
-        // YouTube Music sync in the container needs yt-dlp's cookies: the host
-        // path from .env does not exist there, so the file is mounted and the
-        // container path is passed as YTDLP_COOKIES.
-        let dir =
-            std::env::temp_dir().join(format!("soundmini-cookies-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let cookies = dir.join("cookies.txt");
-        std::fs::write(&cookies, "# Netscape HTTP Cookie File\n").unwrap();
-        let env = dir.join(".env");
-        std::fs::write(
-            &env,
-            format!(
-                "MUSIC_DIR={}\nYTDLP_COOKIES={}\n",
-                dir.display(),
-                cookies.display()
-            ),
-        )
-        .unwrap();
-        let map = soundmini_core::config::load_env(Some(&env));
-        let rendered = render_compose_with(&env, &map).unwrap();
-        let text = std::fs::read_to_string(&rendered).unwrap();
-        assert!(text.contains("YTDLP_COOKIES: \"/app/data/cookies.txt\""), "{text}");
-        assert!(
-            text.contains(":/app/data/cookies.txt:ro\""),
-            "cookies volume missing: {text}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn no_cookies_file_leaves_compose_without_the_mount() {
-        let _guard = COMPOSE_LOCK.lock().unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("soundmini-nocookies-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let env = dir.join(".env");
-        std::fs::write(
-            &env,
-            format!(
-                "MUSIC_DIR={}\nYTDLP_COOKIES={}\n",
-                dir.display(),
-                dir.join("absent.txt").display()
-            ),
-        )
-        .unwrap();
-        let map = soundmini_core::config::load_env(Some(&env));
-        let rendered = render_compose_with(&env, &map).unwrap();
-        let text = std::fs::read_to_string(&rendered).unwrap();
-        assert!(!text.contains("YTDLP_COOKIES"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
