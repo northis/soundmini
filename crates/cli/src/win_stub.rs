@@ -54,6 +54,9 @@ pub fn create_shortcut(
     bail!("Windows only")
 }
 pub fn notify_shell(_path: &Path) {}
+pub fn plain_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
 pub fn write_text_atomic(path: &Path, text: &str) -> Result<()> {
     // Same portable write-then-rename as the Windows version: no Win32 API here.
     let tmp = path.with_extension(format!(

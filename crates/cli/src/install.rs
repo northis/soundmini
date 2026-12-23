@@ -501,11 +501,7 @@ fn ask_yes(prompt: &str) -> Result<bool> {
 /// the file APIs but breaks the command line the shell runs for uninstall.
 fn canonical_install_dir(dir: &Path) -> PathBuf {
     let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let text = canonical.to_string_lossy().to_string();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) => PathBuf::from(rest),
-        None => canonical,
-    }
+    win::plain_path(&canonical)
 }
 
 /// Default config path when nothing is installed: next to the exe.

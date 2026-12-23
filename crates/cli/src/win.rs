@@ -563,6 +563,16 @@ pub fn read_plain_line() -> Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
+/// Drop the `\\?\` extended-length prefix: file APIs accept it, but Explorer
+/// shows a shortcut with it as having no Target, and the shell cannot run it.
+pub fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => std::path::PathBuf::from(rest),
+        None => path.to_path_buf(),
+    }
+}
+
 /// Create a .lnk shortcut with IShellLinkW.
 pub fn create_shortcut(
     lnk: &std::path::Path,
@@ -643,12 +653,12 @@ pub fn create_shortcut(
         let release: extern "system" fn(*mut c_void) -> u32 =
             std::mem::transmute(vtbl.add(2).read());
 
-        set_path(link, wide_os(target.as_os_str()).as_ptr());
+        set_path(link, wide_os(plain_path(target).as_os_str()).as_ptr());
         set_args(link, wide(args).as_ptr());
-        set_work(link, wide_os(working_dir.as_os_str()).as_ptr());
+        set_work(link, wide_os(plain_path(working_dir).as_os_str()).as_ptr());
         set_desc(link, wide(description).as_ptr());
         if icon.is_file() {
-            set_icon(link, wide_os(icon.as_os_str()).as_ptr(), icon_index);
+            set_icon(link, wide_os(plain_path(icon).as_os_str()).as_ptr(), icon_index);
         }
         let mut persist: *mut c_void = std::ptr::null_mut();
         let hr = query(link, &IID_IPERSIST_FILE, &mut persist);
@@ -685,4 +695,19 @@ pub fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_path_strips_the_extended_length_prefix() {
+        // A shortcut written with `\\?` shows an empty Target in Explorer and
+        // cannot be launched by the shell.
+        let cleaned = plain_path(std::path::Path::new(r"\\?\C:\Programs\Soundmini\soundmini.exe"));
+        assert_eq!(cleaned, std::path::Path::new(r"C:\Programs\Soundmini\soundmini.exe"));
+        let clean = std::path::Path::new(r"C:\Programs\Soundmini");
+        assert_eq!(plain_path(clean), clean);
+    }
 }

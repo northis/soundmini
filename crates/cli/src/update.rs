@@ -756,25 +756,25 @@ pub fn verify_install(quiet: bool) {
         if !registry_ok && crate::install::write_install_registry(&mode, &dir, version, &exe).is_ok() {
             restored.push("uninstall registry entry".to_string());
         }
-        // Shortcuts: recreate the whole group when any of them is missing.
-        let group = match mode.start_menu_dir() {
-            Ok(g) => g,
-            Err(_) => {
-                if !quiet {
-                    eprintln!("warning: cannot resolve the Start Menu folder");
-                }
-                return;
+        // Shortcuts are rewritten every time: a .lnk can exist yet point nowhere
+        // (an older build wrote the `\\?\` path, which Explorer shows as an empty
+        // Target and the shell refuses to run). Writing them again is cheap.
+        let shortcuts_missing = match mode.start_menu_dir() {
+            Ok(group) => {
+                !group.join("Soundmini.lnk").is_file()
+                    || !group.join("Uninstall Soundmini.lnk").is_file()
             }
+            Err(_) => true,
         };
-        let shortcuts_ok = group.join("Soundmini.lnk").is_file()
-            && group.join("Uninstall Soundmini.lnk").is_file();
-        if !shortcuts_ok {
-            match crate::install::create_shortcuts(&mode, &dir, &exe, &env) {
-                Ok(()) => restored.push("Start Menu shortcuts".to_string()),
-                Err(err) => {
-                    if !quiet {
-                        eprintln!("warning: cannot recreate Start Menu shortcuts: {err}");
-                    }
+        match crate::install::create_shortcuts(&mode, &dir, &exe, &env) {
+            Ok(()) => {
+                if shortcuts_missing {
+                    restored.push("Start Menu shortcuts".to_string());
+                }
+            }
+            Err(err) => {
+                if !quiet {
+                    eprintln!("warning: cannot recreate Start Menu shortcuts: {err}");
                 }
             }
         }
