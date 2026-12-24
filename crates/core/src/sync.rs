@@ -386,7 +386,8 @@ pub async fn run_sync(
     let existing = Arc::new(Mutex::new(existing_identifiers(&target_dir)));
     let max_downloads = limit.unwrap_or(config.max_downloads);
 
-    // Walk from the end of the playlist backwards: the newest tracks are the ones to add.
+    // Yandex returns playlist tracks newest-first; walk the playlist in that order and stop
+    // at the first already-local track (everything older is assumed present).
     let mut new_tracks: Vec<Track> = Vec::new();
     let mut limit_reached = false;
     let mut with_tracks: Vec<Track> = Vec::new();
@@ -401,7 +402,7 @@ pub async fn run_sync(
         with_tracks = fetched;
     }
     let mut pending: Vec<Track> = Vec::new();
-    for track in with_tracks.iter().rev() {
+    for track in with_tracks.iter() {
         let identifier = build_track_identifier(track);
         if existing.lock().unwrap().contains(&identifier) {
             break;
