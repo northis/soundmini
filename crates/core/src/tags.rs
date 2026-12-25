@@ -34,7 +34,9 @@ pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
             tag.insert_text(ItemKey::AlbumArtist, spec.album_artists.join(", "));
         }
         if let Some(date) = &spec.date {
-            tag.insert_text(ItemKey::Year, date.clone());
+            // RecordingDate maps to TDRC (ID3v2) / DATE (Vorbis, MP4); Year has no
+            // ID3v2 mapping and would be dropped on write, losing the year.
+            tag.insert_text(ItemKey::RecordingDate, date.clone());
         }
         if let Some(number) = spec.track_number {
             tag.set_track(number as u32);
@@ -116,9 +118,13 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             tag.insert_text(ItemKey::AlbumArtist, spec.album_artists.join(", "));
             changed = true;
         }
-        if tag.get_strings(&ItemKey::Year).all(|a| a.trim().is_empty()) {
+        if tag
+            .get_strings(&ItemKey::RecordingDate)
+            .chain(tag.get_strings(&ItemKey::Year))
+            .all(|a| a.trim().is_empty())
+        {
             if let Some(date) = &spec.date {
-                tag.insert_text(ItemKey::Year, date.clone());
+                tag.insert_text(ItemKey::RecordingDate, date.clone());
                 changed = true;
             }
         }

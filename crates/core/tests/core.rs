@@ -96,3 +96,38 @@ fn load_env_reads_quoted_windows_path() {
     assert_eq!(soundmini_core::config::normalize_value(&raw), "E:\\!sound");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sync_date_tag_roundtrips_for_mp3() {
+    use soundmini_core::metadata::read_library_metadata;
+    use soundmini_core::sync::TagSpec;
+
+    let dir = std::env::temp_dir().join(format!("soundmini-tags-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("0001. Artist - Title.mp3");
+    // Two minimal MPEG1 Layer III frames so lofty detects the stream.
+    let mut frame = vec![0u8; 417];
+    frame[0] = 0xFF;
+    frame[1] = 0xFB;
+    frame[2] = 0x90;
+    frame[3] = 0x00;
+    let mut audio = frame.clone();
+    audio.extend_from_slice(&frame);
+    std::fs::write(&path, &audio).unwrap();
+
+    let spec = TagSpec {
+        title: "Title".into(),
+        artists: vec!["Artist".into()],
+        album: "Album".into(),
+        album_artists: vec!["Artist".into()],
+        date: Some("2001-05-15".into()),
+        track_number: Some(1),
+        url: String::new(),
+        lyrics: None,
+        cover: None,
+    };
+    soundmini_core::tags::apply_sync_tags(&path, &spec).unwrap();
+    assert_eq!(read_library_metadata(&path).year, Some(2001));
+    let _ = std::fs::remove_dir_all(&dir);
+}
