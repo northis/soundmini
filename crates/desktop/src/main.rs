@@ -12,17 +12,25 @@ mod auth;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod paint;
 #[cfg(windows)]
 mod paths;
 #[cfg(windows)]
+mod picker;
+#[cfg(windows)]
 mod theme;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod update;
+#[cfg(windows)]
+mod validate;
+#[cfg(windows)]
+mod widgets;
 #[cfg(windows)]
 mod win;
 

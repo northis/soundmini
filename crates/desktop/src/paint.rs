@@ -22,8 +22,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -354,6 +354,57 @@ impl Paint {
         width
     }
 
+    /// Draw wrapped text (several lines inside *rect*), top-aligned.
+    pub fn text_wrap(
+        &self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        color: Color,
+    ) {
+        let Some(t) = self.rt() else { return };
+        let Some(b) = self.brush(color) else { return };
+        let Some(fmt) = self.format_wrap(size, weight) else {
+            return;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            t.DrawText(
+                &wide,
+                &fmt,
+                &rect.d2d(),
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
+    fn format_wrap(&self, size: f32, weight: DWRITE_FONT_WEIGHT) -> Option<IDWriteTextFormat> {
+        unsafe {
+            let fmt = self
+                .dwrite
+                .CreateTextFormat(
+                    windows::core::w!("Segoe UI"),
+                    None,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    windows::core::w!("ru-RU"),
+                )
+                .ok()?;
+            let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = fmt.SetParagraphAlignment(
+                windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+            );
+            let _ = fmt
+                .SetWordWrapping(windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_WRAP);
+            Some(fmt)
+        }
+    }
+
     pub fn text_center(
         &self,
         text: &str,
@@ -452,6 +503,96 @@ impl Paint {
                 None,
             )
         };
+    }
+
+    /// A vertical two-stop gradient fill inside a rounded rectangle.
+    pub fn fill_round_grad(&self, rect: Rect, r: f32, top: Color, bottom: Color) {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+        use windows::Win32::Graphics::Direct2D::{
+            ID2D1LinearGradientBrush, ID2D1RenderTarget, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        };
+        let Some(t) = self.rt() else { return };
+        let rt: Result<ID2D1RenderTarget, _> = t.cast();
+        let Ok(rt) = rt else { return };
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: top.to_d2d(),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: bottom.to_d2d(),
+            },
+        ];
+        unsafe {
+            let Ok(collection) =
+                rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            else {
+                return;
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: rect.l,
+                    y: rect.t,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: rect.l,
+                    y: rect.b,
+                },
+            };
+            let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &collection) else {
+                return;
+            };
+            let b: ID2D1LinearGradientBrush = brush;
+            let rr = D2D1_ROUNDED_RECT {
+                rect: rect.d2d(),
+                radiusX: r,
+                radiusY: r,
+            };
+            if let Ok(brush_dyn) = b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>() {
+                t.FillRoundedRectangle(&rr, &brush_dyn);
+            }
+        }
+    }
+
+    /// Text width in DIPs for *text* at *size*/*weight* (same format as `text`).
+    pub fn measure_text(&self, text: &str, size: f32, weight: DWRITE_FONT_WEIGHT) -> f32 {
+        let Some(fmt) = self.format(size, weight, DWRITE_TEXT_ALIGNMENT_LEADING) else {
+            return 0.0;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        if wide.is_empty() {
+            return 0.0;
+        }
+        unsafe {
+            if let Ok(layout) = self
+                .dwrite
+                .CreateTextLayout(&wide, &fmt, 10_000.0, size * 2.0)
+            {
+                let mut metrics = Default::default();
+                if layout.GetMetrics(&mut metrics).is_ok() {
+                    return metrics.widthIncludingTrailingWhitespace;
+                }
+            }
+        }
+        0.0
+    }
+}
+
+impl Color {
+    /// Linear blend between two colours (t clamped to 0..1).
+    pub fn lerp(a: Color, b: Color, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        Color(
+            a.0 + (b.0 - a.0) * t,
+            a.1 + (b.1 - a.1) * t,
+            a.2 + (b.2 - a.2) * t,
+            a.3 + (b.3 - a.3) * t,
+        )
+    }
+    pub fn with_alpha(self, a: f32) -> Color {
+        Color(self.0, self.1, self.2, a.clamp(0.0, 1.0))
     }
 }
 

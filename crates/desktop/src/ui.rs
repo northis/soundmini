@@ -11,6 +11,7 @@ use crate::paths;
 use crate::theme::{self, Palette};
 use crate::update;
 use crate::win;
+use crate::{validate, widgets};
 use anyhow::Result;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -63,9 +64,23 @@ pub struct App {
 
     // install screen
     install_dir: String,
+    install_cursor: widgets::TextCursor,
+    install_dir_focused: bool,
+    install_path_check: validate::PathCheck,
     desktop_shortcut: bool,
     installing: bool,
     install_error: Option<String>,
+
+    /// The control under the pointer and the one currently held down (if any);
+    /// these drive hover/pressed states everywhere so every control behaves the
+    /// same way.
+    hover_control: Option<&'static str>,
+    pressed_control: Option<&'static str>,
+    caret_blink: Option<std::time::Instant>,
+    /// A system modal dialog is open on this thread: do not present frames,
+    /// the nested dialog loop repaints us and a D2D Present would block the
+    /// dialog (and the dialog's own swapchain).
+    modal_open: bool,
 
     // login screen
     domain_input: String,
@@ -204,12 +219,17 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         api,
         audio,
         screen,
-        install_dir: paths::default_install_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default(),
+        install_dir: default_install_dir_text(),
+        install_cursor: widgets::TextCursor::new(),
+        install_dir_focused: false,
+        install_path_check: validate::validate(&default_install_dir_text()),
         desktop_shortcut: true,
         installing: false,
         install_error: None,
+        hover_control: None,
+        pressed_control: None,
+        caret_blink: None,
+        modal_open: false,
         domain_input: config.domain.clone(),
         login_pending: false,
         logged_in_email: None,
@@ -325,9 +345,17 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
-            let mut app = app.borrow_mut();
-            app.seek_drag = false;
-            app.volume_drag = false;
+            let deferred = app.borrow_mut().on_mouse_up();
+            if let Some(DeferredAction::BrowseFolder) = deferred {
+                let (hwnd, initial) = {
+                    let app = app.borrow();
+                    (app.hwnd, app.install_dir.clone())
+                };
+                app.borrow_mut().modal_open = true;
+                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
+                app.borrow_mut().modal_open = false;
+                app.borrow_mut().browse_for_folder(picked);
+            }
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
@@ -367,6 +395,20 @@ fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam.0 & 0xffff) as i16 as f32;
     let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
     (x, y)
+}
+
+/// Actions that cannot run while the `App` is borrowed (they open modal
+/// system dialogs with their own message loop).
+#[derive(Clone, Copy, PartialEq)]
+enum DeferredAction {
+    BrowseFolder,
+}
+
+/// The default install folder as text for the field.
+fn default_install_dir_text() -> String {
+    paths::default_install_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// Decoded cover pixels (width, height, RGBA).
@@ -702,7 +744,119 @@ impl App {
                 break;
             }
         }
+        // Hover control: the topmost named button under the pointer.
+        self.hover_control = self
+            .layout
+            .buttons
+            .iter()
+            .find(|(_, rect)| rect.contains(mx, my))
+            .map(|(id, _)| *id);
         self.invalidate();
+    }
+
+    /// Mouse button pressed: remember what was hit so the control draws pressed.
+    fn on_mouse_down(&mut self) {
+        let (mx, my) = self.mouse;
+        self.pressed_control = self
+            .layout
+            .buttons
+            .iter()
+            .find(|(_, rect)| rect.contains(mx, my))
+            .map(|(id, _)| *id);
+        if self.screen == Screen::Install {
+            let over_field = self
+                .layout
+                .buttons
+                .get("install_dir")
+                .map(|r| r.contains(mx, my))
+                .unwrap_or(false);
+            if over_field {
+                self.install_dir_focused = true;
+                self.caret_blink = Some(std::time::Instant::now());
+                // Caret goes to the clicked character (measured in the same
+                // font the field draws with).
+                let text_rect = self
+                    .layout
+                    .buttons
+                    .get("install_dir_text")
+                    .copied()
+                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                let rel_x = mx - text_rect.l + self.install_cursor.scroll_x;
+                let mut cursor = self.install_cursor.clone();
+                cursor.set_from_click(
+                    &self.paint,
+                    &self.install_dir,
+                    13.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    rel_x,
+                );
+                self.install_cursor = cursor;
+                self.invalidate();
+                return;
+            }
+            // Any other press on the dialog blurs the field.
+            self.install_dir_focused = false;
+        }
+        self.invalidate();
+    }
+
+    /// Mouse button released: fire the control's action at release time, the
+    /// way native buttons do, so a press can be cancelled by dragging off.
+    /// Returns an action that must run after the App borrow is released (the
+    /// modal folder picker pumps messages, and a borrowed App would panic
+    /// when the window repaints inside the dialog).
+    fn on_mouse_up(&mut self) -> Option<DeferredAction> {
+        let released = self.pressed_control.take();
+        let (mx, my) = self.mouse;
+        let mut deferred = None;
+        if let Some(id) = released {
+            if let Some(rect) = self.layout.buttons.get(id).copied() {
+                if rect.contains(mx, my) {
+                    deferred = self.activate_control(id);
+                }
+            }
+        }
+        self.seek_drag = false;
+        self.volume_drag = false;
+        self.invalidate();
+        deferred
+    }
+
+    /// Fire the action of a named control (shared by click and release paths).
+    fn activate_control(&mut self, id: &'static str) -> Option<DeferredAction> {
+        let mut deferred = None;
+        match self.screen {
+            Screen::Install => match id {
+                "dialog_ok" => {
+                    if !self.installing && self.install_path_check.is_ok() {
+                        self.do_install();
+                    }
+                }
+                "browse" => {
+                    if !self.installing {
+                        deferred = Some(DeferredAction::BrowseFolder);
+                    }
+                }
+                "desktop_toggle" => {
+                    if !self.installing {
+                        self.desktop_shortcut = !self.desktop_shortcut;
+                    }
+                }
+                "install_dir" => {
+                    self.install_dir_focused = true;
+                    self.caret_blink = Some(std::time::Instant::now());
+                }
+                _ => {}
+            },
+            Screen::Login => {
+                if id == "login_submit" {
+                    self.do_login();
+                }
+            }
+            Screen::Library => self.activate_library_control(id),
+        }
+        self.invalidate();
+        deferred
     }
 
     fn set_volume(&mut self, ratio: f32) {
@@ -802,34 +956,43 @@ impl App {
     fn on_click(&mut self, x: f32, y: f32) {
         let (mx, my) = (x / self.scale, y / self.scale);
         self.mouse = (mx, my);
-        match self.screen {
-            Screen::Install => self.click_install(mx, my),
-            Screen::Login => self.click_login(mx, my),
-            Screen::Library => self.click_library(mx, my),
+        // On the library screen the clickable surface is a mix of rows,
+        // sliders and small buttons, so it keeps the direct click path; the
+        // install/login screens go through the press/release control flow.
+        if self.screen == Screen::Library {
+            self.click_library(mx, my);
+        } else {
+            self.on_mouse_down();
         }
         self.invalidate();
     }
 
-    fn click_install(&mut self, _x: f32, _y: f32) {
-        if self.installing {
-            return;
+    /// Actions of the named controls on the library screen (the rest of the
+    /// library interactions stay in `click_library`).
+    fn activate_library_control(&mut self, id: &'static str) {
+        match id {
+            "settings" => self.settings_open = true,
+            "theme" => self.toggle_theme(),
+            "update" => self.click_update(),
+            _ => {}
         }
-        if let Some(rect) = self.layout.buttons.get("dialog_ok") {
-            if rect.contains(_x, _y) {
-                self.do_install();
-            }
+    }
+
+    /// Show the native folder picker and sync the result back into the field.
+    /// Called without an active App borrow: the dialog pumps messages, and a
+    /// borrow held across it would panic when the window repaints.
+    fn browse_for_folder(&mut self, picked: Option<PathBuf>) {
+        if let Some(dir) = picked {
+            self.install_dir = dir.to_string_lossy().to_string();
+            self.install_cursor.clamp_to(&self.install_dir);
+            self.install_path_check = validate::validate(&self.install_dir);
+            self.install_error = None;
         }
-        if let Some(rect) = self.layout.buttons.get("install_dir") {
-            if rect.contains(_x, _y) {
-                // A simple folder picker is out of scope: the default path is
-                // the spec's install dir, typed over through %variable% env.
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("desktop_toggle") {
-            if rect.contains(_x, _y) {
-                self.desktop_shortcut = !self.desktop_shortcut;
-            }
-        }
+    }
+
+    /// Re-run the validation after the field text changed.
+    fn revalidate_install_path(&mut self) {
+        self.install_path_check = validate::validate(&self.install_dir);
     }
 
     fn do_install(&mut self) {
@@ -856,20 +1019,6 @@ impl App {
             Err(err) => {
                 self.installing = false;
                 self.install_error = Some(err.to_string());
-            }
-        }
-    }
-
-    fn click_login(&mut self, mx: f32, my: f32) {
-        if let Some(rect) = self.layout.buttons.get("login_submit") {
-            if rect.contains(mx, my) {
-                self.do_login();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("domain_field") {
-            if rect.contains(mx, my) {
-                // The field is focused implicitly; typing goes to it.
             }
         }
     }
@@ -1228,31 +1377,55 @@ impl App {
     }
 
     fn on_char(&mut self, ch: Option<char>, _lparam: LPARAM) {
-        if self.screen != Screen::Login {
-            return;
-        }
         let Some(ch) = ch else { return };
         if ch.is_control() {
             return;
         }
-        if ch == '\u{8}' {
-            self.domain_input.pop();
-        } else {
-            self.domain_input.push(ch);
+        if self.screen == Screen::Install && self.install_dir_focused {
+            self.install_cursor.insert_char(&mut self.install_dir, ch);
+            self.revalidate_install_path();
+            self.caret_blink = Some(std::time::Instant::now());
+            self.invalidate();
+            return;
         }
-        self.invalidate();
+        if self.screen == Screen::Login {
+            if ch == '\u{8}' {
+                self.domain_input.pop();
+            } else {
+                self.domain_input.push(ch);
+            }
+            self.invalidate();
+        }
     }
 
     fn on_key(&mut self, vk: u16) {
+        // Keyboard editing for the focused path field (cursor keys, selection,
+        // Ctrl+A/C/V, Backspace/Delete).
+        if self.screen == Screen::Install && self.install_dir_focused && self.edit_field_key(vk) {
+            self.invalidate();
+            return;
+        }
         match vk {
             0x0D => {
                 if self.screen == Screen::Login {
                     self.do_login();
+                } else if self.screen == Screen::Install
+                    && !self.install_dir_focused
+                    && self.install_path_check.is_ok()
+                {
+                    self.do_install();
                 }
             }
             0x1B => {
                 if self.settings_open {
                     self.settings_open = false;
+                } else if self.install_dir_focused {
+                    self.install_dir_focused = false;
+                }
+            }
+            0x09 => {
+                if self.screen == Screen::Install {
+                    self.install_dir_focused = !self.install_dir_focused;
                 }
             }
             0x20 if self.screen == Screen::Library && !self.settings_open => {
@@ -1261,6 +1434,46 @@ impl App {
             _ => {}
         }
         self.invalidate();
+    }
+
+    /// Handle a key while the install path field is focused. Returns true when
+    /// the key was consumed.
+    fn edit_field_key(&mut self, vk: u16) -> bool {
+        let ctrl = key_down(0x11);
+        let shift = key_down(0x10);
+        let mut changed = false;
+        match vk {
+            0x08 => changed = self.install_cursor.backspace(&mut self.install_dir, ctrl),
+            0x2E => changed = self.install_cursor.delete_forward(&mut self.install_dir),
+            0x25 => self.install_cursor.move_left(&self.install_dir, shift),
+            0x27 => self.install_cursor.move_right(&self.install_dir, shift),
+            0x24 => self.install_cursor.move_home(shift),
+            0x23 => self.install_cursor.move_end(&self.install_dir, shift),
+            _ if ctrl && vk == b'A' as u16 => self.install_cursor.select_all(&self.install_dir),
+            _ if ctrl && vk == b'C' as u16 => copy_selection(
+                &self.install_dir,
+                self.install_cursor.selection(&self.install_dir),
+            ),
+            _ if ctrl && vk == b'X' as u16 => {
+                copy_selection(
+                    &self.install_dir,
+                    self.install_cursor.selection(&self.install_dir),
+                );
+                changed = self.install_cursor.delete_selection(&mut self.install_dir);
+            }
+            _ if ctrl && vk == b'V' as u16 => {
+                if let Some(text) = read_clipboard_text() {
+                    self.install_cursor.insert_str(&mut self.install_dir, &text);
+                    changed = true;
+                }
+            }
+            _ => return false,
+        }
+        if changed {
+            self.revalidate_install_path();
+        }
+        self.caret_blink = Some(std::time::Instant::now());
+        true
     }
 
     // ---------------- drawing ----------------
@@ -1274,6 +1487,10 @@ impl App {
     }
 
     fn paint_frame(&mut self) {
+        if self.modal_open {
+            // A modal system dialog owns the screen: keep our frame as it is.
+            return;
+        }
         let (w, h) = win::client_size(self.hwnd);
         let scale = self.scale;
         if !self.paint.ensure_target(self.hwnd, w, h, 96.0 * scale) {
@@ -1290,11 +1507,20 @@ impl App {
         self.paint.end();
     }
 
+    /// State of one named control for the current hover/pressed flags.
+    fn control_state(&self, id: &'static str, enabled: bool) -> widgets::State {
+        widgets::State::from_flags(
+            self.hover_control == Some(id),
+            self.pressed_control == Some(id),
+            enabled,
+        )
+    }
+
     fn draw_install(&mut self, p: Palette, size: (f32, f32)) {
         let (w, h) = size;
         self.layout.buttons.clear();
-        let card_w = 560.0f32.min(w - 40.0);
-        let card_h = 360.0f32.min(h - 40.0);
+        let card_w = 600.0f32.min(w - 40.0);
+        let card_h = 440.0f32.min(h - 40.0);
         let card = Rect::new(
             (w - card_w) / 2.0,
             (h - card_h) / 2.0,
@@ -1323,7 +1549,8 @@ impl App {
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        // Install dir field.
+
+        // Install path: label, editable field, browse button, inline error.
         let dir_label = Rect::new(card.l + 24.0, card.t + 92.0, card.r - 24.0, card.t + 112.0);
         self.paint.text(
             "Папка установки",
@@ -1333,53 +1560,135 @@ impl App {
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let dir_rect = Rect::new(card.l + 24.0, card.t + 116.0, card.r - 24.0, card.t + 152.0);
-        self.paint.fill_round(dir_rect, 8.0, p.panel2);
-        self.paint.stroke_round(dir_rect, 8.0, p.border, 1.0);
-        self.paint.text(
-            &self.install_dir,
-            dir_rect.inset(12.0, 0.0),
-            13.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
+        let browse_w = 92.0;
+        let field_rect = Rect::new(
+            card.l + 24.0,
+            card.t + 114.0,
+            card.r - 24.0 - browse_w - 8.0,
+            card.t + 150.0,
         );
-        // Desktop shortcut toggle.
-        let toggle = Rect::new(card.l + 24.0, card.t + 170.0, card.r - 24.0, card.t + 200.0);
-        self.paint.text(
-            if self.desktop_shortcut {
-                "☑ Ярлык на рабочем столе"
-            } else {
-                "☐ Ярлык на рабочем столе"
+        let browse_rect = Rect::new(
+            field_rect.r + 8.0,
+            field_rect.t,
+            card.r - 24.0,
+            field_rect.b,
+        );
+        let path_error = matches!(
+            self.install_path_check,
+            validate::PathCheck::Invalid(_)
+                | validate::PathCheck::NeedsElevation(_)
+                | validate::PathCheck::NotAFolder
+                | validate::PathCheck::NotWritable(_)
+                | validate::PathCheck::Empty
+        );
+        let blink_on = self
+            .caret_blink
+            .map(|at| at.elapsed().as_millis() % 1060 < 620)
+            .unwrap_or(true);
+        let text_rect = widgets::text_field(
+            &self.paint,
+            &p,
+            field_rect,
+            &widgets::FieldState {
+                text: &self.install_dir,
+                placeholder: "C:\\Users\\Имя\\AppData\\Local\\Programs\\Soundmini Player",
+                focused: self.install_dir_focused,
+                error: path_error,
+                blink_on,
+                font_size: 13.0,
             },
-            toggle,
+            &mut self.install_cursor,
+        );
+        self.layout.buttons.insert("install_dir", field_rect);
+        self.layout.buttons.insert("install_dir_text", text_rect);
+
+        let browse_state = self.control_state("browse", !self.installing);
+        widgets::button(
+            &self.paint,
+            &p,
+            browse_rect,
+            "Обзор…",
+            widgets::Variant::Default,
+            browse_state,
+            13.0,
+        );
+        self.layout.buttons.insert("browse", browse_rect);
+
+        // Inline validation message under the field, wrapped over two lines.
+        let error_text = self
+            .install_error
+            .clone()
+            .or_else(|| self.install_path_check.message());
+        if let Some(message) = error_text {
+            self.paint.text_wrap(
+                &message,
+                Rect::new(card.l + 24.0, card.t + 156.0, card.r - 24.0, card.t + 200.0),
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                p.danger,
+            );
+        }
+
+        // Desktop shortcut checkbox.
+        let checkbox_rect = Rect::new(card.l + 24.0, card.t + 212.0, card.r - 24.0, card.t + 240.0);
+        let toggle_state = self.control_state("desktop_toggle", !self.installing);
+        widgets::checkbox(
+            &self.paint,
+            &p,
+            checkbox_rect,
+            self.desktop_shortcut,
+            toggle_state,
+        );
+        self.paint.text(
+            "Ярлык на рабочем столе",
+            Rect::new(
+                card.l + 24.0 + 26.0,
+                card.t + 212.0,
+                card.r - 24.0,
+                card.t + 240.0,
+            ),
             13.0,
             DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
+            if toggle_state == widgets::State::Disabled {
+                p.muted
+            } else {
+                p.text
+            },
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.layout.buttons.insert("desktop_toggle", toggle);
+        self.layout.buttons.insert("desktop_toggle", checkbox_rect);
         self.paint.text(
             "Ярлыки в меню «Пуск» и деинсталлятор создаются всегда.",
-            Rect::new(card.l + 24.0, card.t + 198.0, card.r - 24.0, card.t + 218.0),
+            Rect::new(card.l + 24.0, card.t + 240.0, card.r - 24.0, card.t + 260.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        if let Some(err) = self.install_error.clone() {
-            self.paint.text(
-                &err,
-                Rect::new(card.l + 24.0, card.t + 224.0, card.r - 24.0, card.t + 244.0),
-                12.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                p.danger,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
+
+        // Install button: disabled while installing or while the path is bad.
+        let can_install = !self.installing && self.install_path_check.is_ok();
+        let ok_rect = Rect::new(card.r - 194.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
+        let ok_state = self.control_state("dialog_ok", can_install);
+        let ok_label = if self.installing {
+            "Установка…"
+        } else {
+            "Установить"
+        };
+        widgets::button(
+            &self.paint,
+            &p,
+            ok_rect,
+            ok_label,
+            widgets::Variant::Accent,
+            ok_state,
+            14.0,
+        );
+        if can_install {
+            self.layout.buttons.insert("dialog_ok", ok_rect);
         }
-        // Progress / OK button.
         if self.installing {
-            let bar = Rect::new(card.l + 24.0, card.t + 268.0, card.r - 24.0, card.t + 276.0);
+            let bar = Rect::new(card.l + 24.0, card.b - 54.0, card.r - 214.0, card.b - 46.0);
             self.paint.fill_round(bar, 4.0, p.track);
             let t = (std::time::Instant::now().elapsed().as_secs_f32() * 0.8).fract();
             let fill = Rect::new(
@@ -1389,26 +1698,7 @@ impl App {
                 bar.b,
             );
             self.paint.fill_round(fill, 4.0, p.accent);
-            self.paint.text_center(
-                "Установка…",
-                Rect::new(card.l + 24.0, card.t + 286.0, card.r - 24.0, card.t + 310.0),
-                13.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                p.muted,
-            );
-        } else {
-            let ok = Rect::new(card.r - 194.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
-            self.paint.fill_round(ok, 8.0, p.accent);
-            self.paint.text_center(
-                "Установить",
-                ok,
-                14.0,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                Color::hex(0xffffff),
-            );
-            self.layout.buttons.insert("dialog_ok", ok);
         }
-        let _ = &p;
     }
 
     fn draw_login(&mut self, p: Palette, size: (f32, f32)) {
@@ -1544,7 +1834,7 @@ impl App {
         x = picker.r + 8.0;
         // Refresh.
         let refresh = Rect::new(x, 9.0, x + 34.0, TOPBAR_H - 9.0);
-        self.draw_icon_button(refresh, "⟳", p, false);
+        self.draw_icon_button("refresh", refresh, "⟳", p, false);
         self.layout.buttons.insert("refresh", refresh);
         x = refresh.r + 8.0;
         // Sort buttons.
@@ -1590,7 +1880,7 @@ impl App {
         // Right side: badge, update, theme, settings.
         let mut rx = w - 12.0;
         let settings = Rect::new(rx - 34.0, 9.0, rx, TOPBAR_H - 9.0);
-        self.draw_icon_button(settings, "⚙", p, self.settings_open);
+        self.draw_icon_button("settings", settings, "⚙", p, self.settings_open);
         self.layout.buttons.insert("settings", settings);
         rx = settings.l - 8.0;
         let sun_moon = if theme::is_dark(&self.config.theme) {
@@ -1599,7 +1889,7 @@ impl App {
             "☾"
         };
         let theme_btn = Rect::new(rx - 34.0, 9.0, rx, TOPBAR_H - 9.0);
-        self.draw_icon_button(theme_btn, sun_moon, p, false);
+        self.draw_icon_button("theme", theme_btn, sun_moon, p, false);
         self.layout.buttons.insert("theme", theme_btn);
         rx = theme_btn.l - 8.0;
         // Update button.
@@ -1630,7 +1920,7 @@ impl App {
             }
             _ => {
                 let rect = Rect::new(rx - 110.0, 9.0, rx, TOPBAR_H - 9.0);
-                self.draw_icon_button(rect, "Проверить обновления", p, false);
+                self.draw_icon_button("update", rect, "Проверить обновления", p, false);
                 self.layout.buttons.insert("update", rect);
                 rx = rect.l - 8.0;
             }
@@ -2224,26 +2514,36 @@ impl App {
         }
     }
 
-    fn draw_icon_button(&self, rect: Rect, label: &str, p: Palette, active: bool) {
+    fn draw_icon_button(
+        &mut self,
+        id: &'static str,
+        rect: Rect,
+        label: &str,
+        p: Palette,
+        active: bool,
+    ) {
+        let state = self.control_state(id, true);
+        let fill = match state {
+            widgets::State::Hover => p.border_soft,
+            widgets::State::Pressed => p.track,
+            _ => {
+                if active {
+                    p.accent_soft
+                } else {
+                    p.panel2
+                }
+            }
+        };
+        self.paint.fill_round(rect, 8.0, fill);
         self.paint
-            .fill_round(rect, 8.0, if active { p.accent_soft } else { p.panel2 });
-        self.paint.stroke_round(rect, 8.0, p.border, 1.0);
+            .stroke_round(rect, 8.0, if active { p.accent } else { p.border }, 1.0);
+        let color = if active { p.accent } else { p.text };
         if label.chars().count() <= 2 {
-            self.paint.text_center(
-                label,
-                rect,
-                15.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                if active { p.accent } else { p.text },
-            );
+            self.paint
+                .text_center(label, rect, 15.0, DWRITE_FONT_WEIGHT_NORMAL, color);
         } else {
-            self.paint.text_center(
-                label,
-                rect,
-                11.5,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                if active { p.accent } else { p.text },
-            );
+            self.paint
+                .text_center(label, rect, 11.5, DWRITE_FONT_WEIGHT_NORMAL, color);
         }
     }
 
@@ -2375,6 +2675,82 @@ fn spawn_after_exit(exe: &std::path::Path) {
         .spawn();
 }
 
+/// Is the key (virtual-key code) held down right now?
+fn key_down(vk: u16) -> bool {
+    unsafe {
+        windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(vk as i32) as u16 & 0x8000 != 0
+    }
+}
+
+/// Copy the selected slice of *text* to the clipboard.
+fn copy_selection(text: &str, range: Option<(usize, usize)>) {
+    let Some((start, end)) = range else { return };
+    let selected: String = text.chars().skip(start).take(end - start).collect();
+    write_clipboard_text(&selected);
+}
+
+fn write_clipboard_text(text: &str) {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        if let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+            let ptr = GlobalLock(handle) as *mut u16;
+            if !ptr.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+                let _ = GlobalUnlock(handle);
+                let _ = SetClipboardData(
+                    CF_UNICODETEXT.0 as u32,
+                    windows::Win32::Foundation::HANDLE(handle.0),
+                );
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+fn read_clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    };
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+            return None;
+        }
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok();
+        let text = handle.and_then(|handle| {
+            let raw = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let ptr = GlobalLock(raw) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 4096 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice).replace(['\r', '\n'], " ");
+            let _ = GlobalUnlock(raw);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 fn rect_str(key: &str) -> &'static str {
     match key {
         "sort_number" => "number",
@@ -2418,37 +2794,42 @@ fn wide_u16(text: &str) -> Vec<u16> {
 pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
     let Some(install) = install::find_install() else {
         if !quiet {
-            // No console in a GUI subsystem build: report through a message.
-            let _ = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    None,
-                    windows::core::w!("Soundmini Player is not installed."),
-                    windows::core::w!("Soundmini Player"),
-                    windows::Win32::UI::WindowsAndMessaging::MB_OK,
-                )
-            };
+            crate::dialog::info(
+                None,
+                "Soundmini Player",
+                "Soundmini Player не установлен.",
+                "ОК",
+            );
         }
         return 0;
     };
     let exe = install.exe.clone();
     let dir = install.dir.clone();
 
+    // A confirm dialog in the app's own theme (no system MessageBox).
     let remove_settings = if yes {
         true
     } else {
         let mut remove = false;
-        // Ask the user: keep or delete settings.
         if !quiet {
-            let answer = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                    None,
-                    windows::core::w!("Удалить настройки, кэш и cookie?\r\n\r\n«Нет» — сохранить настройки, «Да» — удалить всё."),
-                    windows::core::w!("Удалить Soundmini Player"),
-                    windows::Win32::UI::WindowsAndMessaging::MB_YESNO
-                        | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
-                )
-            };
-            remove = answer == windows::Win32::UI::WindowsAndMessaging::IDYES;
+            if crate::dialog::confirm(
+                None,
+                "Удалить Soundmini Player?",
+                "Программа, ярлыки и записи в системе будут удалены.",
+                "Удалить",
+                "Отмена",
+            ) != crate::dialog::Answer::Primary
+            {
+                return 0;
+            }
+            // Ask the user: keep or delete settings.
+            remove = crate::dialog::confirm(
+                None,
+                "Удалить настройки и кэш?",
+                "Настройки, кэш музыки и cookie можно удалить вместе с программой.",
+                "Удалить всё",
+                "Сохранить настройки",
+            ) == crate::dialog::Answer::Primary;
         }
         remove
     };
