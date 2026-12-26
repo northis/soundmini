@@ -1,12 +1,20 @@
-//! Native folder picker: the modern "Open file" dialog restricted to folders
-//! (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+//! Folder picker.
 //!
-//! The shell dialog class is a COM class in the registry, and third-party
-//! tools can replace it (this machine: `rustyfiles_dialog.dll` is registered
-//! as `InprocServer32` for `CLSID_FileOpenDialog` and hangs inside its own
-//! message loop without ever showing a window). When the registration points
-//! at a non-system DLL, the standard dialog cannot be trusted, and the
-//! in-app folder picker is used instead.
+//! The standard shell dialog is used when it is healthy: `IFileOpenDialog`
+//! with `FOS_PICKFOLDERS` (the "Open file" dialog restricted to folders).
+//!
+//! On some machines the system dialog cannot be used at all:
+//! - a third-party tool may replace the COM class (`HKCU\Software\Classes\
+//!   CLSID\{DC1C5A9C-…}\InprocServer32` pointing at its own DLL) — seen here
+//!   with `rustyfiles_dialog.dll`, whose dialog hangs in its own message loop
+//!   without ever showing a window;
+//! - `comdlg32!CFileOpenSave::HideControlsForHostedPickerProviderApp` can
+//!   crash with an access violation (0xC0000005) on some Windows builds —
+//!   reproduced with a bare `CoCreateInstance` + `Show`, no app code involved.
+//!
+//! Both cases are detected before the dialog is opened, and the in-app folder
+//! picker is used instead. `SMP_USE_FILE_DIALOG=1` forces the standard dialog
+//! even when the class looks replaced.
 
 use std::path::PathBuf;
 use windows::core::{Interface, PCWSTR};
@@ -21,15 +29,82 @@ use windows::Win32::UI::Shell::{
 
 /// Show the folder picker for *initial* folder (may be empty). Returns the
 /// chosen directory, or None when the user cancelled.
+///
+/// The standard dialog is opened in a short-lived helper process (this same
+/// exe with `--pick-folder`): when the system dialog is broken (a crashing
+/// `comdlg32`, a replaced COM class) the helper dies with it, and the in-app
+/// folder picker takes over instead of taking the app down.
 pub fn pick_folder(
     owner: windows::Win32::Foundation::HWND,
     title: &str,
     initial: &str,
 ) -> Option<PathBuf> {
+    let _ = title;
     if file_dialog_is_native() {
-        pick_standard(owner, title, initial)
+        match run_dialog_helper_process(initial) {
+            Some(HelperResult::Picked(path)) => return Some(path),
+            Some(HelperResult::Cancelled) => return None,
+            // The system dialog crashed or failed: use the in-app picker.
+            Some(HelperResult::Failed) | None => {}
+        }
+    }
+    crate::folderpicker::pick_folder(owner, initial)
+}
+
+/// What the helper process reported.
+enum HelperResult {
+    Picked(PathBuf),
+    Cancelled,
+    Failed,
+}
+
+/// Run the standard dialog in a helper process and read its answer.
+fn run_dialog_helper_process(initial: &str) -> Option<HelperResult> {
+    let exe = crate::paths::exe_path().ok()?;
+    let out_file = std::env::temp_dir().join(format!(
+        "soundmini-pick-{}-{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let status = std::process::Command::new(&exe)
+        .arg("--pick-folder")
+        .arg(initial)
+        .arg(&out_file)
+        .status()
+        .ok()?;
+    let text = std::fs::read_to_string(&out_file);
+    let _ = std::fs::remove_file(&out_file);
+    if let Ok(text) = text {
+        let text = text.trim().trim_matches('"').to_string();
+        if text.is_empty() {
+            return Some(HelperResult::Cancelled);
+        }
+        return Some(HelperResult::Picked(PathBuf::from(text)));
+    }
+    if status.success() || status.code() == Some(2) {
+        Some(HelperResult::Cancelled)
     } else {
-        crate::folderpicker::pick_folder(owner, initial)
+        Some(HelperResult::Failed)
+    }
+}
+
+/// Helper process entry: show the standard dialog and write the result.
+/// Exit code: 0 = picked (path in the file), 2 = cancelled, 1 = dialog failed.
+pub fn run_dialog_helper(initial: &str, out_file: &str) -> i32 {
+    let picked = pick_standard(
+        windows::Win32::Foundation::HWND(std::ptr::null_mut()),
+        "Выберите папку установки",
+        initial,
+    );
+    match picked {
+        Some(path) => {
+            let _ = std::fs::write(out_file, path.to_string_lossy().as_bytes());
+            0
+        }
+        None => 2,
     }
 }
 
@@ -37,8 +112,8 @@ pub fn pick_folder(
 ///
 /// The per-user class registration overrides the machine one, so a
 /// third-party `InprocServer32` path here means the standard dialog has been
-/// replaced. The system component lives under `System32`; anything else (e.g.
-/// `C:\Users\...\AppData\Local\...`) is a foreign implementation.
+/// replaced. The system component lives under `SystemRoot`; anything else is
+/// a foreign implementation.
 fn file_dialog_is_native() -> bool {
     let Some(dll) = crate::install::reg_get(
         "Software\\Classes\\CLSID\\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\\InprocServer32",

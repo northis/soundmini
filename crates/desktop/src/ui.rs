@@ -85,6 +85,10 @@ pub struct App {
     /// the nested dialog loop repaints us and a D2D Present would block the
     /// dialog (and the dialog's own swapchain).
     modal_open: bool,
+    /// The Browse button was pressed: the folder picker runs from the
+    /// message loop, not from inside the window procedure (a modal shell
+    /// dialog shown from a WndProc re-enters the window code on the stack).
+    pending_browse: bool,
 
     // login screen
     domain_input: String,
@@ -236,6 +240,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         pressed_control: None,
         caret_blink: None,
         modal_open: false,
+        pending_browse: false,
         domain_input: config.domain.clone(),
         login_pending: false,
         logged_in_email: None,
@@ -293,6 +298,15 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&message);
             let _ = DispatchMessageW(&message);
+            // The folder picker is a modal shell dialog: show it here, with no
+            // window procedure frame on the stack.
+            let pending = app.borrow_mut().take_pending_browse();
+            if let Some((hwnd, initial)) = pending {
+                app.borrow_mut().modal_open = true;
+                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
+                app.borrow_mut().modal_open = false;
+                app.borrow_mut().browse_for_folder(picked);
+            }
         }
     }
     Ok(())
@@ -353,14 +367,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
             let deferred = app.borrow_mut().on_mouse_up();
             if let Some(DeferredAction::BrowseFolder) = deferred {
-                let (hwnd, initial) = {
-                    let app = app.borrow();
-                    (app.hwnd, app.install_dir.clone())
-                };
-                app.borrow_mut().modal_open = true;
-                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
-                app.borrow_mut().modal_open = false;
-                app.borrow_mut().browse_for_folder(picked);
+                app.borrow_mut().pending_browse = true;
             }
             LRESULT(0)
         }
@@ -908,6 +915,15 @@ impl App {
             self.text_select_drag = false;
         }
         self.invalidate();
+    }
+
+    /// Take the pending Browse request (cleared when read).
+    fn take_pending_browse(&mut self) -> Option<(HWND, String)> {
+        if !self.pending_browse {
+            return None;
+        }
+        self.pending_browse = false;
+        Some((self.hwnd, self.install_dir.clone()))
     }
 
     /// Right-click in a text field: focus it and report whether the click was
