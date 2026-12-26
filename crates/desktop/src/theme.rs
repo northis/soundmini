@@ -1,0 +1,105 @@
+//! Palettes from `static/style.css` (light and dark), plus the resolved theme.
+
+use crate::paint::Color;
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub bg: Color,
+    pub panel: Color,
+    pub panel2: Color,
+    pub text: Color,
+    pub muted: Color,
+    pub border: Color,
+    pub border_soft: Color,
+    pub accent: Color,
+    pub accent_soft: Color,
+    pub track: Color,
+    pub danger: Color,
+}
+
+pub fn light() -> Palette {
+    Palette {
+        bg: Color::hex(0xf4f4f5),
+        panel: Color::hex(0xffffff),
+        panel2: Color::hex(0xfafafa),
+        text: Color::hex(0x18181b),
+        muted: Color::hex(0x71717a),
+        border: Color::hex(0xd4d4d8),
+        border_soft: Color::hex(0xe4e4e7),
+        accent: Color::hex(0x2563eb),
+        accent_soft: Color::hex(0x2563eb).alpha(0.10),
+        track: Color::hex(0xe4e4e7),
+        danger: Color::hex(0xb91c1c),
+    }
+}
+
+pub fn dark() -> Palette {
+    Palette {
+        bg: Color::hex(0x18181b),
+        panel: Color::hex(0x202024),
+        panel2: Color::hex(0x1c1c20),
+        text: Color::hex(0xe7e7ea),
+        muted: Color::hex(0x9a9aa3),
+        border: Color::hex(0x303036),
+        border_soft: Color::hex(0x27272c),
+        accent: Color::hex(0x5b9dff),
+        accent_soft: Color::hex(0x5b9dff).alpha(0.12),
+        track: Color::hex(0x303036),
+        danger: Color::hex(0xf87171),
+    }
+}
+
+/// Whether Windows is in dark mode right now.
+pub fn system_is_dark() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let name: Vec<u16> = "AppsUseLightTheme"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sub.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut value as *mut u32 as *mut _),
+                Some(&mut size),
+            )
+        };
+        if status.0 == 0 {
+            return value == 0;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn is_dark(preference: &str) -> bool {
+    match preference {
+        "dark" => true,
+        "light" => false,
+        _ => system_is_dark(),
+    }
+}
+
+/// Next value for the corner sun/moon button: light <-> dark.
+pub fn cycle(preference: &str) -> &'static str {
+    if is_dark(preference) {
+        "light"
+    } else {
+        "dark"
+    }
+}

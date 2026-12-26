@@ -1,0 +1,324 @@
+//! HTTP client for the Soundmini service: JSON API, audio stream and covers.
+//! Every request carries `Cookie: CF_Authorization=<jwt>`; a 401 means the
+//! Access session ended and the UI goes back to the login screen.
+
+use crate::config::{absolute, Config};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub folder_name: Option<String>,
+    #[serde(default)]
+    pub syncable: bool,
+    #[serde(default)]
+    pub readonly: bool,
+    #[serde(default)]
+    pub track_count: i64,
+    #[serde(default)]
+    pub sync_available: bool,
+    #[serde(default)]
+    pub last_sync_status: Option<String>,
+    #[serde(default)]
+    pub last_sync_error: Option<String>,
+    #[serde(default)]
+    pub last_synced_at: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Track {
+    pub id: i64,
+    #[serde(default)]
+    pub number: i64,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub duration_s: Option<f64>,
+    #[serde(default)]
+    pub format: String,
+    #[serde(default)]
+    pub bitrate_kbps: Option<i64>,
+    #[serde(default)]
+    pub sample_rate_hz: Option<i64>,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub has_cover: bool,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub audio_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PlaylistsResponse {
+    #[serde(default)]
+    pub playlists: Vec<Playlist>,
+    #[serde(default)]
+    pub main_playlist: Option<String>,
+    #[serde(default)]
+    pub sync_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TracksResponse {
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub playlist: Option<Playlist>,
+}
+
+pub struct Api {
+    client: reqwest::blocking::Client,
+    cookie: Mutex<Option<String>>,
+    base: Mutex<String>,
+}
+
+impl Api {
+    pub fn new(config: &Config) -> Api {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("soundmini-player")
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+        Api {
+            client,
+            cookie: Mutex::new(config.plain_token()),
+            base: Mutex::new(config.base_url()),
+        }
+    }
+
+    /// Apply a saved config (domain/token changed in the settings screen).
+    pub fn apply(&self, config: &Config) {
+        *self.cookie.lock().unwrap() = config.plain_token();
+        *self.base.lock().unwrap() = config.base_url();
+    }
+
+    fn cookie_header(&self) -> Option<String> {
+        self.cookie
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|token| format!("CF_Authorization={token}"))
+    }
+
+    fn request(&self, method: &str, url: &str) -> reqwest::blocking::RequestBuilder {
+        let mut builder = match method {
+            "POST" => self.client.post(url),
+            _ => self.client.get(url),
+        };
+        builder = builder.header("X-Requested-With", "XMLHttpRequest");
+        if let Some(cookie) = self.cookie_header() {
+            builder = builder.header(reqwest::header::COOKIE, cookie);
+        }
+        builder
+    }
+
+    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let base = self.base.lock().unwrap().clone();
+        let url = format!("{base}{path}");
+        let response = self
+            .request("GET", &url)
+            .send()
+            .map_err(|err| anyhow!("network: {err}"))?;
+        check_status(&response)?;
+        response
+            .json::<T>()
+            .map_err(|err| anyhow!("bad JSON from {path}: {err}"))
+    }
+
+    pub fn playlists(&self) -> Result<PlaylistsResponse> {
+        self.get_json("/api/playlists")
+    }
+
+    pub fn tracks(&self, playlist_id: i64) -> Result<TracksResponse> {
+        self.get_json(&format!("/api/playlists/{playlist_id}/tracks"))
+    }
+
+    /// Stream a whole track to `dest` (the `?download=1` body).
+    pub fn download_audio(&self, config: &Config, track: &Track, dest: &Path) -> Result<u64> {
+        let url = absolute(config, &track.audio_url);
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let mut response = self
+            .request("GET", &format!("{url}{separator}download=1"))
+            .send()
+            .map_err(|err| anyhow!("network: {err}"))?;
+        check_status(&response)?;
+        let kind = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if !kind.starts_with("audio/") {
+            bail!("unexpected content type: {kind:?}");
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = dest.with_extension("part");
+        let mut file = std::fs::File::create(&tmp)?;
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = response.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            use std::io::Write;
+            file.write_all(&buffer[..read])?;
+            total += read as u64;
+        }
+        std::fs::rename(&tmp, dest)?;
+        Ok(total)
+    }
+
+    pub fn fetch_cover(&self, config: &Config, path: &str) -> Result<Vec<u8>> {
+        let url = absolute(config, path);
+        let response = self
+            .request("GET", &url)
+            .send()
+            .map_err(|err| anyhow!("network: {err}"))?;
+        check_status(&response)?;
+        let bytes = response.bytes()?;
+        Ok(bytes.to_vec())
+    }
+}
+
+fn check_status(response: &reqwest::blocking::Response) -> Result<()> {
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("UNAUTHORIZED");
+    }
+    if !response.status().is_success() {
+        bail!("HTTP {}", response.status());
+    }
+    Ok(())
+}
+
+/// Where the cached audio of a track lives on disk.
+pub fn cache_path(track: &Track) -> Result<PathBuf> {
+    let dir = crate::paths::cache_dir()?;
+    let id = track.id;
+    // Keep the extension from the audio_url query if present, else `.audio`.
+    let ext = track
+        .audio_url
+        .split('?')
+        .next()
+        .and_then(|p| p.rsplit('.').next())
+        .filter(|e| matches!(*e, "mp3" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wav"))
+        .unwrap_or("audio");
+    Ok(dir.join(format!("{id}.{ext}")))
+}
+
+/// Sum of file sizes under the cache directory, in bytes.
+pub fn cache_usage(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Remove oldest cached files until the directory fits `limit_mb`.
+pub fn enforce_cache_limit(dir: &Path, limit_mb: u64) -> Result<()> {
+    if limit_mb == 0 {
+        return Ok(());
+    }
+    let limit = limit_mb * 1024 * 1024;
+    let mut files: Vec<(std::time::SystemTime, PathBuf, u64)> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let meta = entry.metadata().ok()?;
+                    if !meta.is_file() {
+                        return None;
+                    }
+                    Some((meta.modified().ok()?, entry.path(), meta.len()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut total: u64 = files.iter().map(|(_, _, size)| *size).sum();
+    if total <= limit {
+        return Ok(());
+    }
+    files.sort_by_key(|(time, _, _)| *time);
+    for (_, path, size) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+    Ok(())
+}
+
+/// Delete every cached file.
+pub fn clear_cache(dir: &Path) -> Result<()> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_limit_removes_oldest_files() {
+        let dir = std::env::temp_dir().join(format!("smp-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("1.audio");
+        let b = dir.join("2.audio");
+        std::fs::write(&a, vec![0u8; 600 * 1024]).unwrap();
+        std::fs::write(&b, vec![0u8; 600 * 1024]).unwrap();
+        assert_eq!(cache_usage(&dir), 1200 * 1024);
+        // 1 MB limit: one file has to go.
+        enforce_cache_limit(&dir, 1).unwrap();
+        assert!(cache_usage(&dir) <= 1024 * 1024);
+        clear_cache(&dir).unwrap();
+        assert_eq!(cache_usage(&dir), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_path_has_a_stable_name_per_track() {
+        let track = Track {
+            id: 7,
+            audio_url: "/api/playlists/1/tracks/7/audio?v=abc".into(),
+            ..Default::default()
+        };
+        let path = cache_path(&track).unwrap();
+        assert!(path.ends_with("7.audio"), "{path:?}");
+    }
+}

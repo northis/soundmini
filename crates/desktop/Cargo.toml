@@ -1,0 +1,57 @@
+[package]
+name = "soundmini-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Soundmini Player: native Windows client for the Soundmini music library"
+build = "build.rs"
+
+[[bin]]
+name = "soundmini-player"
+path = "src/main.rs"
+
+# The client is Windows-only: on other targets the crate builds as a no-op so
+# `cargo test --workspace` keeps working on Linux CI.
+[target.'cfg(windows)'.dependencies]
+soundmini-core = { path = "../core" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+image.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+rodio = { version = "0.19", default-features = false, features = [
+  "symphonia-mp3",
+  "symphonia-aac",
+  "symphonia-isomp4",
+  "symphonia-vorbis",
+  "symphonia-flac",
+  "symphonia-wav",
+] }
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = [
+  "Foundation_Numerics",
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_System_Registry",
+  "Win32_Security",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Controls",
+]
+
+[build-dependencies]
+winresource = "0.1"
+anyhow.workspace = true
+image.workspace = true

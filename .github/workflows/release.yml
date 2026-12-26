@@ -52,6 +52,9 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: soundmini-host-installer
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: soundmini-player
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             artifact: soundmini-srv
@@ -83,11 +86,17 @@ jobs:
           SOUNDMINI_YEAR: 2026
         run: |
           set -euo pipefail
-          cargo build --release --target "${{ matrix.target }}" -p soundmini
           mkdir -p dist
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          cp "target/${{ matrix.target }}/release/soundmini$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
+          if [ "${{ matrix.artifact }}" = "soundmini-player" ]; then
+            # The desktop client updates itself from this asset name.
+            cargo build --release --target "${{ matrix.target }}" -p soundmini-player
+            cp "target/${{ matrix.target }}/release/soundmini-player$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
+          else
+            cargo build --release --target "${{ matrix.target }}" -p soundmini
+            cp "target/${{ matrix.target }}/release/soundmini$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}-${{ matrix.target }}
