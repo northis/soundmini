@@ -95,6 +95,19 @@ pub fn is_dark(preference: &str) -> bool {
     }
 }
 
+/// A palette colour as a Win32 COLORREF (0x00BBGGRR).
+pub fn colorref(color: Color) -> u32 {
+    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
+    to(color.2) | (to(color.1) << 8) | (to(color.0) << 16)
+}
+
+/// Title bar colours for the preference: app background + text colour.
+pub fn titlebar_colors(preference: &str) -> (bool, u32, u32) {
+    let is_dark = is_dark(preference);
+    let palette = if is_dark { dark() } else { light() };
+    (is_dark, colorref(palette.bg), colorref(palette.text))
+}
+
 /// Next value for the corner sun/moon button: light <-> dark.
 pub fn cycle(preference: &str) -> &'static str {
     if is_dark(preference) {

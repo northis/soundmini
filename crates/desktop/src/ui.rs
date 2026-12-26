@@ -149,6 +149,7 @@ impl Layout {
 
 pub fn run(version: &str, commit: &str) -> Result<()> {
     win::use_per_monitor_dpi();
+    let _ = brand_icon();
     // A `.old` from the previous update is free to go now; a leftover `.new`
     // from an interrupted start is applied and the new exe takes over.
     update::cleanup_old_exe();
@@ -165,21 +166,36 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     }
     let module = win::module_handle()?;
     win::register_class(module)?;
-    let (w, h) = (1280, 820);
-    let hwnd = win::create_window(module, w, h)?;
-    let scale = win::dpi_scale(hwnd);
-
     let config = Config::load_default();
-    let api = Arc::new(Api::new(&config));
-    let audio = AudioEngine::new();
-    audio.set_volume(config.volume);
-
     let installed = install::is_installed_copy();
+    let _ = &config;
     let screen = if installed {
         Screen::Login
     } else {
         Screen::Install
     };
+    // The install dialog is fixed-size (no maximize/resize); the installed app
+    // is a normal resizable window. The title carries the build version.
+    let title = format!("Soundmini Player {version}");
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let (w, h) = (1280, 820);
+    let hwnd = win::create_window(
+        module,
+        w,
+        h,
+        windows::core::PCWSTR(title_wide.as_ptr()),
+        installed,
+    )?;
+    let scale = win::dpi_scale(hwnd);
+    win::set_window_icon(hwnd);
+    // Title bar in the app's own colours (Win11) or the dark-mode attribute
+    // (Win10), the same pair of attributes mainstream apps set.
+    let (dark_now, caption, caption_text) = theme::titlebar_colors(&config.theme);
+    win::apply_titlebar_theme(hwnd, dark_now, caption, caption_text);
+
+    let api = Arc::new(Api::new(&config));
+    let audio = AudioEngine::new();
+    audio.set_volume(config.volume);
 
     let app = App {
         hwnd,
@@ -1191,6 +1207,13 @@ impl App {
         let next = theme::cycle(&self.config.theme);
         self.config.theme = next.to_string();
         let _ = self.config.save();
+        self.apply_titlebar_theme();
+    }
+
+    /// Keep the native title bar in tone with the app theme.
+    fn apply_titlebar_theme(&self) {
+        let (dark, caption, text) = theme::titlebar_colors(&self.config.theme);
+        win::apply_titlebar_theme(self.hwnd, dark, caption, text);
     }
 
     fn on_wheel(&mut self, lines: f32) {
@@ -2230,23 +2253,13 @@ impl App {
             .text_center(label, rect, 12.0, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
     }
 
-    fn draw_clef(&self, rect: Rect, _p: Palette) {
-        // Brand mark: purple rounded square with a yellow clef-like glyph.
-        self.paint.fill_round(rect, 6.0, Color::hex(0x7c3aed));
-        let cx = (rect.l + rect.r) / 2.0;
-        let cy = (rect.t + rect.b) / 2.0;
-        self.paint
-            .circle(cx - 2.0, cy + 1.0, rect.w() * 0.18, Color::hex(0xfacc15));
-        self.paint.line(
-            cx + 3.0,
-            cy - rect.h() * 0.26,
-            cx + 3.0,
-            cy + rect.h() * 0.26,
-            Color::hex(0xfacc15),
-            2.2,
-        );
-        self.paint
-            .circle(cx + 3.0, cy - rect.h() * 0.26, 2.2, Color::hex(0xfacc15));
+    fn draw_clef(&mut self, rect: Rect, _p: Palette) {
+        // The brand mark is the PWA icon embedded in the exe — the same art the
+        // window icon and the .ico resource come from.
+        const BRAND_KEY: u64 = 0;
+        if let Some((w, h, rgba)) = brand_icon() {
+            self.paint.draw_rgba(BRAND_KEY, rect, w, h, &rgba);
+        }
     }
 
     fn draw_cover(&mut self, p: Palette, track: &Track, rect: Rect) {
@@ -2322,6 +2335,25 @@ thread_local! {
         std::cell::RefCell::new(HashMap::new());
     static COVER_RAW: std::cell::RefCell<HashMap<u64, CoverImage>> =
         std::cell::RefCell::new(HashMap::new());
+    /// The PWA icon, decoded once and reused by every brand mark.
+    static BRAND_ICON: std::cell::RefCell<Option<CoverImage>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The 512 px PWA icon compiled into the exe (same art as the window icon).
+static BRAND_PNG: &[u8] = include_bytes!("../../../static/icons/icon-512.png");
+
+fn brand_icon() -> Option<CoverImage> {
+    BRAND_ICON.with(|icon| {
+        let cached = icon.borrow().clone();
+        if cached.is_some() {
+            return cached;
+        }
+        let decoded = image::load_from_memory(BRAND_PNG).ok()?.to_rgba8();
+        let (w, h) = (decoded.width(), decoded.height());
+        let image = (w, h, decoded.into_raw());
+        *icon.borrow_mut() = Some(image.clone());
+        Some(image)
+    })
 }
 
 /// Start *exe* one second after this process exits (cmd without a window).

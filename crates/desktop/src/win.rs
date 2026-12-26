@@ -13,8 +13,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, FindWindowW, GetMessageW, LoadCursorW, PostMessageW,
     RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW, WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW, WNDCLASS_STYLES, WS_CAPTION,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowThreadProcessId};
 
@@ -58,13 +58,28 @@ pub fn register_class(module: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
-pub fn create_window(module: HINSTANCE, width: i32, height: i32) -> Result<HWND> {
+/// Create the main window. `resizable` = false for the fixed-size install
+/// screen (no maximize button, no resize frame); the installed app is a normal
+/// resizable window.
+pub fn create_window(
+    module: HINSTANCE,
+    width: i32,
+    height: i32,
+    title: PCWSTR,
+    resizable: bool,
+) -> Result<HWND> {
+    let style = if resizable {
+        WS_OVERLAPPEDWINDOW
+    } else {
+        // No WS_THICKFRAME/WS_MAXIMIZEBOX: a fixed-size dialog, like installers do.
+        WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+    };
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             CLASS_NAME,
-            WINDOW_TITLE,
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            title,
+            style | WS_VISIBLE,
             100,
             100,
             width,
@@ -77,6 +92,136 @@ pub fn create_window(module: HINSTANCE, width: i32, height: i32) -> Result<HWND>
     };
     MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
     Ok(hwnd)
+}
+
+/// The small icon the class draws in the title bar and the taskbar button:
+/// the same `.ico` the linker embedded in the exe.
+pub fn set_window_icon(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SendMessageW, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, WM_SETICON,
+    };
+    let module = match module_handle() {
+        Ok(module) => module,
+        Err(_) => return,
+    };
+    unsafe {
+        // MAKEINTRESOURCE(1): the resource id of the first icon in the exe.
+        #[allow(clippy::manual_dangling_ptr)]
+        let res_id = PCWSTR(1usize as *const u16);
+        let small = windows::Win32::UI::WindowsAndMessaging::LoadImageW(
+            module,
+            res_id,
+            windows::Win32::UI::WindowsAndMessaging::IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CXSMICON),
+            windows::Win32::UI::WindowsAndMessaging::LR_SHARED,
+        );
+        let big = windows::Win32::UI::WindowsAndMessaging::LoadImageW(
+            module,
+            res_id,
+            windows::Win32::UI::WindowsAndMessaging::IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CXICON),
+            windows::Win32::UI::WindowsAndMessaging::LR_SHARED,
+        );
+        if let Ok(icon) = small {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+        if let Ok(icon) = big {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+    }
+}
+
+/// Colour the title bar to match the app theme: Windows 11 takes the colours
+/// directly (`DWMWA_CAPTION_COLOR`), Windows 10 uses the dark-mode attribute
+/// (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and gets the system accent for the text.
+/// This is the same pair of attributes VS Code, Windows Terminal and GitHub
+/// Desktop use so the caption blends with a dark UI on both systems.
+pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, bg: u32, text: u32) {
+    use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20; // 18985 on pre-20H1 builds
+    const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    unsafe {
+        let flag: i32 = if dark { 1 } else { 0 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(DWMWA_USE_IMMERSIVE_DARK_MODE as i32),
+            &flag as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(
+                DWMWA_USE_IMMERSIVE_DARK_MODE_OLD as i32,
+            ),
+            &flag as *const i32 as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        // Windows 11 (22000+) honours of the caption colour; older builds ignore
+        // these attributes, so the dark-mode flag above is the Win10 path.
+        if is_windows_11() {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(DWMWA_CAPTION_COLOR as i32),
+                &bg as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(DWMWA_TEXT_COLOR as i32),
+                &text as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(DWMWA_BORDER_COLOR as i32),
+                &bg as *const u32 as *const _,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+}
+
+fn is_windows_11() -> bool {
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        csd: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo {
+        size: std::mem::size_of::<OsVersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        csd: [0; 128],
+    };
+    unsafe {
+        let _ = RtlGetVersion(&mut info);
+    }
+    info.build >= 22000
 }
 
 pub fn main_hwnd() -> Option<HWND> {

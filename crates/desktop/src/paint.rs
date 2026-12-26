@@ -408,7 +408,8 @@ impl Paint {
         let Some(mut bgra) = to_bgra_premultiplied(rgba) else {
             return false;
         };
-        let size = bgra.len() as u32;
+        // Direct2D wants the row pitch in bytes, not the total buffer size.
+        let pitch = w * 4;
         match unsafe {
             t.CreateBitmap(
                 D2D_SIZE_U {
@@ -416,7 +417,7 @@ impl Paint {
                     height: h,
                 },
                 Some(bgra.as_mut_ptr() as *const _),
-                size,
+                pitch,
                 &props,
             )
         } {
