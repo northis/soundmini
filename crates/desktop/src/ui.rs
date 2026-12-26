@@ -66,6 +66,10 @@ pub struct App {
     install_dir: String,
     install_cursor: widgets::TextCursor,
     install_dir_focused: bool,
+    /// Mouse drag inside the focused path field selects text.
+    text_select_drag: bool,
+    /// Time of the last press in the field, to detect a double-click word.
+    last_field_click: Option<std::time::Instant>,
     install_path_check: validate::PathCheck,
     desktop_shortcut: bool,
     installing: bool,
@@ -222,6 +226,8 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         install_dir: default_install_dir_text(),
         install_cursor: widgets::TextCursor::new(),
         install_dir_focused: false,
+        text_select_drag: false,
+        last_field_click: None,
         install_path_check: validate::validate(&default_install_dir_text()),
         desktop_shortcut: true,
         installing: false,
@@ -352,7 +358,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     (app.hwnd, app.install_dir.clone())
                 };
                 app.borrow_mut().modal_open = true;
-                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
+                let picked = crate::folderpicker::pick_folder(hwnd, &initial);
                 app.borrow_mut().modal_open = false;
                 app.borrow_mut().browse_for_folder(picked);
             }
@@ -366,6 +372,21 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         windows::Win32::UI::WindowsAndMessaging::WM_CHAR => {
             let ch = char::from_u32(wparam.0 as u32);
             app.borrow_mut().on_char(ch, lparam);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+            let (x, y) = lparam_xy(lparam);
+            let over_field = app.borrow_mut().on_right_click(x, y);
+            if over_field {
+                let hwnd_main = app.borrow().hwnd;
+                // lparam is already in physical client pixels, which is what
+                // ClientToScreen and the popup menu expect on a DPI-aware window.
+                let point = win::client_to_screen(hwnd_main, x as i32, y as i32);
+                let command = show_field_menu(hwnd_main, point.0, point.1);
+                if let Some(command) = command {
+                    app.borrow_mut().apply_field_command(command);
+                }
+            }
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN => {
@@ -395,6 +416,57 @@ fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
     let x = (lparam.0 & 0xffff) as i16 as f32;
     let y = ((lparam.0 >> 16) & 0xffff) as i16 as f32;
     (x, y)
+}
+
+/// Commands of the text field's right-click menu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FieldCommand {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Show the native text-field context menu at screen (*x*, *y*). The menu is
+/// the standard Windows popup; the caller applies the chosen command.
+fn show_field_menu(hwnd: HWND, x: i32, y: i32) -> Option<FieldCommand> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenuEx, MF_SEPARATOR, MF_STRING,
+        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+    };
+    const ID_CUT: usize = 1;
+    const ID_COPY: usize = 2;
+    const ID_PASTE: usize = 3;
+    const ID_SELECT_ALL: usize = 4;
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        let _ = AppendMenuW(menu, MF_STRING, ID_CUT, windows::core::w!("Вырезать"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_COPY, windows::core::w!("Копировать"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_PASTE, windows::core::w!("Вставить"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_SELECT_ALL,
+            windows::core::w!("Выделить всё"),
+        );
+        let command = TrackPopupMenuEx(
+            menu,
+            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN).0,
+            x,
+            y,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        match command.0 as usize {
+            ID_CUT => Some(FieldCommand::Cut),
+            ID_COPY => Some(FieldCommand::Copy),
+            ID_PASTE => Some(FieldCommand::Paste),
+            ID_SELECT_ALL => Some(FieldCommand::SelectAll),
+            _ => None,
+        }
+    }
 }
 
 /// Actions that cannot run while the `App` is borrowed (they open modal
@@ -736,6 +808,24 @@ impl App {
             let ratio = ((mx - self.layout.volume.l) / self.layout.volume.w()).clamp(0.0, 1.0);
             self.set_volume(ratio);
         }
+        // Dragging inside the focused path field extends the selection.
+        if self.text_select_drag && self.install_dir_focused {
+            let text_rect = self
+                .layout
+                .buttons
+                .get("install_dir_text")
+                .copied()
+                .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+            let rel_x = mx - text_rect.l + self.install_cursor.scroll_x;
+            self.install_cursor.drag_to(
+                &self.paint,
+                &self.install_dir,
+                13.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                rel_x,
+            );
+            self.caret_blink = Some(std::time::Instant::now());
+        }
         // Hover row.
         self.hover = None;
         for (id, rect) in &self.layout.rows {
@@ -773,8 +863,8 @@ impl App {
             if over_field {
                 self.install_dir_focused = true;
                 self.caret_blink = Some(std::time::Instant::now());
-                // Caret goes to the clicked character (measured in the same
-                // font the field draws with).
+                // Caret goes to the clicked character; a second press within
+                // the double-click time selects the word under the pointer.
                 let text_rect = self
                     .layout
                     .buttons
@@ -782,21 +872,89 @@ impl App {
                     .copied()
                     .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
                 let rel_x = mx - text_rect.l + self.install_cursor.scroll_x;
-                let mut cursor = self.install_cursor.clone();
-                cursor.set_from_click(
-                    &self.paint,
-                    &self.install_dir,
-                    13.0,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    rel_x,
-                );
-                self.install_cursor = cursor;
+                let double = self
+                    .last_field_click
+                    .map(|at| at.elapsed().as_millis() <= 400)
+                    .unwrap_or(false);
+                self.last_field_click = Some(std::time::Instant::now());
+                if double {
+                    let index = self.install_cursor.index_from_x(
+                        &self.paint,
+                        &self.install_dir,
+                        13.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        rel_x,
+                    );
+                    self.install_cursor.select_word_at(&self.install_dir, index);
+                    self.text_select_drag = false;
+                } else {
+                    let mut cursor = self.install_cursor.clone();
+                    cursor.set_from_click(
+                        &self.paint,
+                        &self.install_dir,
+                        13.0,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        rel_x,
+                    );
+                    cursor.begin_selection();
+                    self.install_cursor = cursor;
+                    self.text_select_drag = true;
+                }
                 self.invalidate();
                 return;
             }
             // Any other press on the dialog blurs the field.
             self.install_dir_focused = false;
+            self.text_select_drag = false;
         }
+        self.invalidate();
+    }
+
+    /// Right-click in a text field: focus it and report whether the click was
+    /// inside one (the caller then shows the context menu).
+    fn on_right_click(&mut self, x: f32, y: f32) -> bool {
+        let (mx, my) = (x / self.scale, y / self.scale);
+        self.mouse = (mx, my);
+        if self.screen == Screen::Install {
+            let over_field = self
+                .layout
+                .buttons
+                .get("install_dir")
+                .map(|r| r.contains(mx, my))
+                .unwrap_or(false);
+            if over_field {
+                self.install_dir_focused = true;
+                self.caret_blink = Some(std::time::Instant::now());
+                self.invalidate();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Apply a command picked in the text field's context menu.
+    fn apply_field_command(&mut self, command: FieldCommand) {
+        if self.screen != Screen::Install || !self.install_dir_focused {
+            return;
+        }
+        let selection = self.install_cursor.selection(&self.install_dir);
+        match command {
+            FieldCommand::Cut => {
+                copy_selection(&self.install_dir, selection);
+                if self.install_cursor.delete_selection(&mut self.install_dir) {
+                    self.revalidate_install_path();
+                }
+            }
+            FieldCommand::Copy => copy_selection(&self.install_dir, selection),
+            FieldCommand::Paste => {
+                if let Some(text) = read_clipboard_text() {
+                    self.install_cursor.insert_str(&mut self.install_dir, &text);
+                    self.revalidate_install_path();
+                }
+            }
+            FieldCommand::SelectAll => self.install_cursor.select_all(&self.install_dir),
+        }
+        self.caret_blink = Some(std::time::Instant::now());
         self.invalidate();
     }
 
@@ -818,6 +976,7 @@ impl App {
         }
         self.seek_drag = false;
         self.volume_drag = false;
+        self.text_select_drag = false;
         self.invalidate();
         deferred
     }

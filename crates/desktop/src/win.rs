@@ -297,6 +297,15 @@ pub fn post_uri_received() -> Result<()> {
     Ok(())
 }
 
+/// Client-relative point → screen coordinates.
+pub fn client_to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
+    let mut point = windows::Win32::Foundation::POINT { x, y };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point);
+    }
+    (point.x, point.y)
+}
+
 /// Client area size in physical pixels.
 pub fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = Default::default();

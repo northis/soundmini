@@ -247,6 +247,71 @@ impl TextCursor {
         self.anchor = Some(0);
         self.pos = text.chars().count();
     }
+    /// Start a mouse selection at the current caret (anchor = caret).
+    pub fn begin_selection(&mut self) {
+        self.anchor = Some(self.pos);
+    }
+    /// Move the caret while dragging: the anchor stays where the drag began.
+    pub fn drag_to(
+        &mut self,
+        paint: &Paint,
+        text: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        rel_x: f32,
+    ) {
+        if self.anchor.is_none() {
+            self.anchor = Some(self.pos);
+        }
+        let anchor = self.anchor;
+        self.set_from_click(paint, text, font_size, weight, rel_x);
+        self.anchor = anchor;
+    }
+    /// Select the whole word (or the separator run) under *char_index*; used by
+    /// double-click. Returns the selected range.
+    pub fn select_word_at(&mut self, text: &str, char_index: usize) {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.is_empty() {
+            return;
+        }
+        let index = char_index.min(chars.len().saturating_sub(1));
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let target = is_word(chars[index]);
+        let mut start = index;
+        while start > 0 && is_word(chars[start - 1]) == target {
+            start -= 1;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && is_word(chars[end]) == target {
+            end += 1;
+        }
+        self.anchor = Some(start);
+        self.pos = end;
+    }
+    /// Character index from a pixel offset inside the field (same mapping as a
+    /// click).
+    pub fn index_from_x(
+        &self,
+        paint: &Paint,
+        text: &str,
+        font_size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        rel_x: f32,
+    ) -> usize {
+        let mut best = 0usize;
+        let mut best_distance = f32::MAX;
+        let total = text.chars().count();
+        for index in 0..=total {
+            let prefix: String = text.chars().take(index).collect();
+            let width = paint.measure_text(&prefix, font_size, weight);
+            let distance = (width - rel_x).abs();
+            if distance < best_distance {
+                best_distance = distance;
+                best = index;
+            }
+        }
+        best
+    }
     /// Handle a printable character (or '\t'-less control chars are ignored).
     pub fn insert_char(&mut self, text: &mut String, ch: char) {
         if ch.is_control() {

@@ -14,13 +14,13 @@ mod config;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
+mod folderpicker;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod paint;
 #[cfg(windows)]
 mod paths;
-#[cfg(windows)]
-mod picker;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]
