@@ -22,6 +22,8 @@ mod paint;
 #[cfg(windows)]
 mod paths;
 #[cfg(windows)]
+mod picker;
+#[cfg(windows)]
 mod theme;
 #[cfg(windows)]
 mod ui;

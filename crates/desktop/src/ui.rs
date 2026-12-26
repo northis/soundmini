@@ -358,7 +358,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     (app.hwnd, app.install_dir.clone())
                 };
                 app.borrow_mut().modal_open = true;
-                let picked = crate::folderpicker::pick_folder(hwnd, &initial);
+                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
                 app.borrow_mut().modal_open = false;
                 app.borrow_mut().browse_for_folder(picked);
             }
