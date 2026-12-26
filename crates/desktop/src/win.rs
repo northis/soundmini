@@ -90,8 +90,100 @@ pub fn create_window(
             None,
         )?
     };
+    if resizable {
+        fit_to_work_area(hwnd);
+    }
     MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
     Ok(hwnd)
+}
+
+/// Smallest client layout of the library screen, in DIPs.
+const MIN_SIZE: (f32, f32) = (960.0, 480.0);
+
+/// Size the main window in DIPs (1180 x 740) and centre it on the screen.
+fn fit_to_work_area(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    let mut area = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let found = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut area as *mut _ as *mut _),
+            Default::default(),
+        );
+        if found.is_err() {
+            return;
+        }
+        let scale = dpi_scale(hwnd);
+        let (area_w, area_h) = (area.right - area.left, area.bottom - area.top);
+        let w = ((1180.0 * scale) as i32).min(area_w);
+        let h = ((740.0 * scale) as i32).min(area_h);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            area.left + (area_w - w) / 2,
+            area.top + (area_h - h) / 2,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Answer WM_GETMINMAXINFO of a resizable window.
+pub fn limit_min_size(hwnd: HWND, lparam: LPARAM) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, GWL_STYLE, MINMAXINFO, WS_THICKFRAME,
+    };
+    unsafe {
+        if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+            return;
+        }
+        let scale = dpi_scale(hwnd);
+        let info = &mut *(lparam.0 as *mut MINMAXINFO);
+        info.ptMinTrackSize.x = (MIN_SIZE.0 * scale) as i32;
+        info.ptMinTrackSize.y = (MIN_SIZE.1 * scale) as i32;
+    }
+}
+
+/// Move the window to the size Windows suggests for the new monitor DPI.
+pub fn apply_suggested_rect(hwnd: HWND, lparam: LPARAM) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    unsafe {
+        let rect = *(lparam.0 as *const windows::Win32::Foundation::RECT);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Ask for one WM_MOUSELEAVE when the pointer leaves the window.
+pub fn track_mouse_leave(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    };
+    let mut event = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut event);
+    }
+}
+
+/// Does this window have the keyboard focus?
+pub fn has_focus(hwnd: HWND) -> bool {
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == hwnd }
 }
 
 /// The small icon the class draws in the title bar and the taskbar button:
@@ -155,6 +247,7 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, bg: u32, text: u32) {
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
     const DWMWA_BORDER_COLOR: u32 = 34;
+    apply_menu_theme(dark);
     unsafe {
         let flag: i32 = if dark { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -173,7 +266,7 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, bg: u32, text: u32) {
         );
         // Windows 11 (22000+) honours of the caption colour; older builds ignore
         // these attributes, so the dark-mode flag above is the Win10 path.
-        if is_windows_11() {
+        if windows_build() >= 22000 {
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(DWMWA_CAPTION_COLOR as i32),
@@ -196,7 +289,39 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, bg: u32, text: u32) {
     }
 }
 
-fn is_windows_11() -> bool {
+/// Draw the system popup menus of this process dark or light.
+///
+/// Windows has no public API for this. These uxtheme exports have no names;
+/// Explorer and Notepad++ use them too. Without them the menu stays light.
+fn apply_menu_theme(dark: bool) {
+    use windows::core::{w, PCSTR};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    // Ordinal 135 has another signature before Windows 10 1903.
+    if windows_build() < 18362 {
+        return;
+    }
+    const FORCE_DARK: i32 = 2;
+    const FORCE_LIGHT: i32 = 3;
+    unsafe {
+        let Ok(uxtheme) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
+            return;
+        };
+        let set_mode = GetProcAddress(uxtheme, PCSTR(135 as *const u8));
+        let flush = GetProcAddress(uxtheme, PCSTR(136 as *const u8));
+        if let (Some(set_mode), Some(flush)) = (set_mode, flush) {
+            // SetPreferredAppMode, FlushMenuThemes.
+            let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+            let flush: extern "system" fn() = std::mem::transmute(flush);
+            set_mode(if dark { FORCE_DARK } else { FORCE_LIGHT });
+            flush();
+        }
+    }
+}
+
+fn windows_build() -> u32 {
     #[repr(C)]
     struct OsVersionInfo {
         size: u32,
@@ -221,7 +346,7 @@ fn is_windows_11() -> bool {
     unsafe {
         let _ = RtlGetVersion(&mut info);
     }
-    info.build >= 22000
+    info.build
 }
 
 pub fn main_hwnd() -> Option<HWND> {
@@ -247,14 +372,18 @@ pub fn wake(hwnd: isize, message: u32) {
 pub fn is_second_instance_waiting() -> bool {
     use windows::Win32::System::Threading::CreateMutexW;
     let name = wide("Local\\SoundminiPlayerInstance");
-    for _ in 0..25 {
+    for _ in 0..100 {
         unsafe {
-            let result = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
-            if result.is_ok() && windows::Win32::Foundation::GetLastError().0 != 183 {
-                return false;
+            if let Ok(mutex) = CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+                if windows::Win32::Foundation::GetLastError().0 != 183 {
+                    return false;
+                }
+                // An open handle would keep the mutex alive after the other
+                // copy is gone, and this one would never start.
+                let _ = windows::Win32::Foundation::CloseHandle(mutex);
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     true
 }
@@ -288,6 +417,25 @@ pub fn activate_existing() -> bool {
         }
     }
     false
+}
+
+/// Close the running player and wait until its window is gone, so it neither
+/// holds its exe nor writes its settings again after the uninstall.
+pub fn close_running() {
+    for attempt in 0..100 {
+        match unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) } {
+            Ok(found) if !found.0.is_null() => {
+                if attempt == 0 {
+                    wake(
+                        found.0 as isize,
+                        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                    );
+                }
+            }
+            _ => return,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
 pub fn post_uri_received() -> Result<()> {

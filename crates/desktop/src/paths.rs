@@ -1,10 +1,12 @@
-//! Product paths and names. Every name here is "Soundmini Player" so nothing
+//! Product paths and names. The names differ from "Soundmini" so nothing
 //! collides with the host utility `Soundmini`.
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
 pub const PRODUCT: &str = "Soundmini Player";
+/// Name of the program folder.
+pub const INSTALL_DIR_NAME: &str = "SoundminiPlayer";
 pub const EXE_NAME: &str = "soundmini-player.exe";
 pub const MARKER_NAME: &str = ".soundmini-player-install.json";
 pub const REG_KEY: &str = "Software\\Soundmini Player";
@@ -37,9 +39,24 @@ pub fn config_file() -> Result<PathBuf> {
     Ok(appdata()?.join("config.json"))
 }
 
-/// The installed copy: `%LOCALAPPDATA%\\Programs\\Soundmini Player`.
+/// The installed copy: `%LOCALAPPDATA%\Programs\SoundminiPlayer`.
 pub fn default_install_dir() -> Result<PathBuf> {
-    Ok(env_path("LOCALAPPDATA", ".").join("Programs").join(PRODUCT))
+    Ok(env_path("LOCALAPPDATA", ".")
+        .join("Programs")
+        .join(INSTALL_DIR_NAME))
+}
+
+/// Install folder inside a folder the user picked: the program gets its own
+/// subfolder unless the picked folder already has that name.
+pub fn install_dir_in(picked: PathBuf) -> PathBuf {
+    let own = picked
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(INSTALL_DIR_NAME));
+    if own {
+        picked
+    } else {
+        picked.join(INSTALL_DIR_NAME)
+    }
 }
 
 pub fn start_menu_dir() -> Result<PathBuf> {
@@ -87,20 +104,6 @@ pub fn plain_path(path: &std::path::Path) -> PathBuf {
     canonical
 }
 
-/// Resolve a path from the config file, tolerating quotes and `~`.
-pub fn tidy_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim().trim_matches('"');
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    PathBuf::from(trimmed)
-}
-
 /// Write a file in one step so a crash never leaves a half-written config.
 pub fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -110,4 +113,20 @@ pub fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
     std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_program_folder_is_added_once() {
+        let add = |path: &str| install_dir_in(PathBuf::from(path));
+        assert_eq!(add("D:\\Apps"), PathBuf::from("D:\\Apps\\SoundminiPlayer"));
+        assert_eq!(add("D:\\"), PathBuf::from("D:\\SoundminiPlayer"));
+        assert_eq!(
+            add("D:\\soundminiplayer\\"),
+            PathBuf::from("D:\\soundminiplayer")
+        );
+    }
 }

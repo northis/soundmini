@@ -14,8 +14,6 @@ mod config;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
-mod folderpicker;
-#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod paint;
@@ -57,13 +55,7 @@ fn main() {
         }
         return;
     }
-    if let Some(rest) = args.iter().position(|a| a == "--pick-folder") {
-        // Helper mode: show the standard folder dialog in this short-lived
-        // process and write the chosen path to the file given after the flag.
-        let initial = args.get(rest + 1).cloned().unwrap_or_default();
-        let out_file = args.get(rest + 2).cloned().unwrap_or_default();
-        std::process::exit(picker::run_dialog_helper(&initial, &out_file));
-    }
+    win::use_per_monitor_dpi();
     if args.first().map(|a| a == "uninstall").unwrap_or(false) {
         let quiet = args.iter().any(|a| a == "--quiet");
         let yes = args.iter().any(|a| a == "--yes");

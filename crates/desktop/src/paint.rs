@@ -8,12 +8,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Brush, ID2D1Factory, ID2D1HwndRenderTarget,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Brush, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1HwndRenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
 };
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -284,11 +284,21 @@ impl Paint {
         weight: DWRITE_FONT_WEIGHT,
         align: DWRITE_TEXT_ALIGNMENT,
     ) -> Option<IDWriteTextFormat> {
+        self.format_in(windows::core::w!("Segoe UI"), size, weight, align)
+    }
+
+    fn format_in(
+        &self,
+        family: windows::core::PCWSTR,
+        size: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        align: DWRITE_TEXT_ALIGNMENT,
+    ) -> Option<IDWriteTextFormat> {
         unsafe {
             let fmt = self
                 .dwrite
                 .CreateTextFormat(
-                    windows::core::w!("Segoe UI"),
+                    family,
                     None,
                     weight,
                     DWRITE_FONT_STYLE_NORMAL,
@@ -423,6 +433,33 @@ impl Paint {
         );
     }
 
+    /// Draw a glyph of the system icon font (part of Windows 10 and 11).
+    pub fn icon(&self, glyph: &str, rect: Rect, size: f32, color: Color) {
+        let (Some(t), Some(b), Some(fmt)) = (
+            self.rt(),
+            self.brush(color),
+            self.format_in(
+                windows::core::w!("Segoe MDL2 Assets"),
+                size,
+                windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            ),
+        ) else {
+            return;
+        };
+        let wide: Vec<u16> = glyph.encode_utf16().collect();
+        unsafe {
+            t.DrawText(
+                &wide,
+                &fmt,
+                &rect.d2d(),
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+    }
+
     pub fn text_right(
         &self,
         text: &str,
@@ -494,66 +531,34 @@ impl Paint {
         ) else {
             return;
         };
+        // Linear sampling skips source pixels on a strong downscale (jagged
+        // edges). The high-quality mode filters them (Windows 8 and later).
+        let Ok(dc) = t.cast::<ID2D1DeviceContext>() else {
+            return;
+        };
         unsafe {
-            t.DrawBitmap(
+            dc.DrawBitmap(
                 &b,
                 Some(&rect.d2d()),
                 1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                None,
                 None,
             )
         };
     }
 
-    /// A vertical two-stop gradient fill inside a rounded rectangle.
-    pub fn fill_round_grad(&self, rect: Rect, r: f32, top: Color, bottom: Color) {
-        use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
-        use windows::Win32::Graphics::Direct2D::{
-            ID2D1LinearGradientBrush, ID2D1RenderTarget, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-            D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-        };
-        let Some(t) = self.rt() else { return };
-        let rt: Result<ID2D1RenderTarget, _> = t.cast();
-        let Ok(rt) = rt else { return };
-        let stops = [
-            D2D1_GRADIENT_STOP {
-                position: 0.0,
-                color: top.to_d2d(),
-            },
-            D2D1_GRADIENT_STOP {
-                position: 1.0,
-                color: bottom.to_d2d(),
-            },
-        ];
-        unsafe {
-            let Ok(collection) =
-                rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            else {
-                return;
-            };
-            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F {
-                    x: rect.l,
-                    y: rect.t,
-                },
-                endPoint: D2D_POINT_2F {
-                    x: rect.l,
-                    y: rect.b,
-                },
-            };
-            let Ok(brush) = rt.CreateLinearGradientBrush(&props, None, &collection) else {
-                return;
-            };
-            let b: ID2D1LinearGradientBrush = brush;
-            let rr = D2D1_ROUNDED_RECT {
-                rect: rect.d2d(),
-                radiusX: r,
-                radiusY: r,
-            };
-            if let Ok(brush_dyn) = b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>() {
-                t.FillRoundedRectangle(&rr, &brush_dyn);
-            }
-        }
+    /// Height in DIPs of a text wrapped to *width*, as `text_wrap` draws it.
+    pub fn wrapped_height(&self, text: &str, width: f32, size: f32) -> f32 {
+        let weight = windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut metrics = Default::default();
+        self.format_wrap(size, weight)
+            .and_then(|fmt| unsafe {
+                let layout = self.dwrite.CreateTextLayout(&wide, &fmt, width, 10_000.0);
+                layout.ok()?.GetMetrics(&mut metrics).ok()
+            })
+            .map_or(size * 1.5, |()| metrics.height)
     }
 
     /// Text width in DIPs for *text* at *size*/*weight* (same format as `text`).

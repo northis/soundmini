@@ -17,8 +17,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const CLASS: windows::core::PCWSTR = windows::core::w!("SoundminiPlayerDialog");
+/// Least width; longer buttons make the dialog wider.
 const DIALOG_W: f32 = 460.0;
-const DIALOG_H: f32 = 180.0;
+const MESSAGE_TOP: f32 = 52.0;
+const PAD: f32 = 24.0;
+const BUTTON_H: f32 = 36.0;
+const BUTTON_GAP: f32 = 12.0;
+const BUTTON_FONT: f32 = 13.0;
 
 /// Answer of a themed confirm dialog.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -37,6 +42,10 @@ struct DialogState {
     answer: Option<Answer>,
     hover: Option<&'static str>,
     pressed: Option<&'static str>,
+    /// The button Enter and Space press; Tab and the arrows move it.
+    focus: &'static str,
+    /// Draw the focus ring (only after keyboard use).
+    focus_visible: bool,
     paint: Option<Paint>,
     scale: f32,
     card: Rect,
@@ -84,6 +93,9 @@ fn show(
         answer: None,
         hover: None,
         pressed: None,
+        // Every question here is about deleting: Enter must not delete.
+        focus: if info_only { "primary" } else { "secondary" },
+        focus_visible: !info_only,
         paint: None,
         scale: 1.0,
         card: Rect::default(),
@@ -111,8 +123,17 @@ fn show(
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(SM_CXSCREEN) };
     let screen_h =
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(SM_CYSCREEN) };
-    let w = (DIALOG_W * 1.0) as i32;
-    let h = (DIALOG_H * 1.0) as i32;
+    let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() } as f32 / 96.0;
+    let paint = Paint::new().ok();
+    let (w, h) = paint.as_ref().map_or((DIALOG_W, 180.0), |paint| {
+        let (primary, secondary) = button_widths(paint, &state.borrow());
+        let w = DIALOG_W.max(PAD * 2.0 + primary + BUTTON_GAP + secondary);
+        let message_h = paint.wrapped_height(message, w - PAD * 2.0, 13.0);
+        (w, MESSAGE_TOP + message_h.ceil() + PAD + BUTTON_H + 18.0)
+    });
+    state.borrow_mut().paint = paint;
+    let w = (w * scale).ceil() as i32;
+    let h = (h * scale).ceil() as i32;
     let x = ((screen_w - w) / 2).max(0);
     let y = ((screen_h - h) / 2).max(0);
     let title_wide = wide(title);
@@ -179,7 +200,7 @@ fn client_size(hwnd: HWND) -> (u32, u32) {
 extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{
         WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST,
-        WM_PAINT, WM_SETCURSOR, WM_TIMER,
+        WM_NCMOUSEMOVE, WM_PAINT, WM_TIMER,
     };
     let state = DIALOG.with(|slot| slot.borrow().clone());
     let Some(state) = state else {
@@ -187,11 +208,12 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     };
     match msg {
         WM_PAINT => {
+            // Without this WM_PAINT repeats at once and starves the timer.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ValidateRect(hwnd, None);
+            }
             let (w, h) = client_size(hwnd);
             let mut st = state.borrow_mut();
-            if st.paint.is_none() {
-                st.paint = Paint::new().ok();
-            }
             let scale = crate::win::dpi_scale(hwnd);
             let ok = st
                 .paint
@@ -230,6 +252,11 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let mut st = state.borrow_mut();
             let (mx, my) = (x / st.scale, y / st.scale);
             st.pressed = hit_button(&st, mx, my);
+            st.focus_visible = false;
+            drop(st);
+            unsafe {
+                windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -237,9 +264,11 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let mut st = state.borrow_mut();
             let (mx, my) = (x / st.scale, y / st.scale);
             let pressed = st.pressed.take();
-            if pressed.is_some() {
-                let hit = hit_button(&st, mx, my);
-                if let Some(id) = hit {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+            if let Some(id) = pressed {
+                if hit_button(&st, mx, my) == Some(id) {
                     st.answer = Some(if id == "primary" {
                         Answer::Primary
                     } else {
@@ -255,8 +284,15 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_KEYDOWN => {
             match wparam.0 as u16 {
-                0x0D => {
-                    state.borrow_mut().answer = Some(Answer::Primary);
+                // Enter, Space.
+                0x0D | 0x20 => {
+                    let mut st = state.borrow_mut();
+                    st.answer = Some(if st.focus == "primary" {
+                        Answer::Primary
+                    } else {
+                        Answer::Secondary
+                    });
+                    drop(st);
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -267,19 +303,38 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let _ = DestroyWindow(hwnd);
                     }
                 }
+                // Tab, Left, Right.
+                0x09 | 0x25 | 0x27 => {
+                    let mut st = state.borrow_mut();
+                    st.focus_visible = true;
+                    if !st.info_only {
+                        st.focus = if st.focus == "primary" {
+                            "secondary"
+                        } else {
+                            "primary"
+                        };
+                    }
+                }
                 _ => {}
             }
             LRESULT(0)
         }
+        // The pointer is on the card, outside the buttons.
+        WM_NCMOUSEMOVE => {
+            state.borrow_mut().hover = None;
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_CHAR => LRESULT(0),
-        WM_SETCURSOR => LRESULT(0),
         WM_NCHITTEST => {
             // Drag the caption-less card by its body.
+            // This message carries screen coordinates.
             let (x, y) = lparam_xy(lparam);
+            let origin = crate::win::client_to_screen(hwnd, 0, 0);
             let st = state.borrow();
-            let (mx, my) = (x / st.scale, y / st.scale);
-            let (_, h) = client_size(hwnd);
-            let _ = h;
+            let (mx, my) = (
+                (x - origin.0 as f32) / st.scale,
+                (y - origin.1 as f32) / st.scale,
+            );
             let on_button = hit_button(&st, mx, my).is_some();
             if on_button {
                 LRESULT(1) // HTCLIENT
@@ -293,6 +348,17 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Widths of the primary and the secondary button; both fit their labels.
+fn button_widths(paint: &Paint, st: &DialogState) -> (f32, f32) {
+    let width = |label: &str| widgets::button_width(paint, &[label], BUTTON_FONT, 110.0);
+    let secondary = if st.info_only {
+        0.0
+    } else {
+        width(&st.secondary)
+    };
+    (width(&st.primary), secondary)
 }
 
 fn hit_button(st: &DialogState, mx: f32, my: f32) -> Option<&'static str> {
@@ -323,24 +389,21 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
         p.text,
         windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
     );
-    paint.text(
+    paint.text_wrap(
         &st.message,
-        Rect::new(24.0, 50.0, w - 24.0, 104.0),
+        Rect::new(PAD, MESSAGE_TOP, w - PAD, h - 18.0 - BUTTON_H),
         13.0,
         windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_NORMAL,
         p.muted,
-        windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING,
     );
-    let primary = Rect::new(w - 150.0, h - 54.0, w - 24.0, h - 18.0);
+    let (primary_w, secondary_w) = button_widths(paint, st);
+    let (top, bottom) = (h - 18.0 - BUTTON_H, h - 18.0);
+    let primary = Rect::new(w - PAD - primary_w, top, w - PAD, bottom);
+    let right = primary.l - BUTTON_GAP;
     let secondary = if st.info_only {
         Rect::default()
     } else {
-        Rect::new(
-            w - 150.0 - 12.0 - 150.0,
-            h - 54.0,
-            w - 24.0 - 162.0,
-            h - 18.0,
-        )
+        Rect::new(right - secondary_w, top, right, bottom)
     };
     st.card = card;
     st.primary_rect = primary;
@@ -357,7 +420,7 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
                 st.pressed == Some("secondary"),
                 true,
             ),
-            13.0,
+            BUTTON_FONT,
         );
     }
     widgets::button(
@@ -371,6 +434,14 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
             st.pressed == Some("primary"),
             true,
         ),
-        13.0,
+        BUTTON_FONT,
     );
+    if st.focus_visible {
+        let rect = if st.focus == "primary" {
+            primary
+        } else {
+            secondary
+        };
+        paint.stroke_round(rect.inset(-3.0, -3.0), 11.0, p.accent, 2.0);
+    }
 }

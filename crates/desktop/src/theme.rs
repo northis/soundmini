@@ -97,8 +97,8 @@ pub fn is_dark(preference: &str) -> bool {
 
 /// A palette colour as a Win32 COLORREF (0x00BBGGRR).
 pub fn colorref(color: Color) -> u32 {
-    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
-    to(color.2) | (to(color.1) << 8) | (to(color.0) << 16)
+    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    to(color.0) | (to(color.1) << 8) | (to(color.2) << 16)
 }
 
 /// Title bar colours for the preference: app background + text colour.
@@ -114,5 +114,16 @@ pub fn cycle(preference: &str) -> &'static str {
         "light"
     } else {
         "dark"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colorref_keeps_exact_channels_in_bgr_order() {
+        assert_eq!(colorref(Color::hex(0x18181b)), 0x1b1818);
+        assert_eq!(colorref(Color::hex(0xf4f4f5)), 0xf5f4f4);
     }
 }

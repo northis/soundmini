@@ -201,6 +201,42 @@ pub fn remove_registry() {
     remove_shortcuts();
 }
 
+/// Delete the program files and their folder once this process has exited: a
+/// running exe cannot delete itself, so a hidden cmd retries until it can.
+/// Only our own files go; a folder with anything else in it stays.
+pub fn remove_files_after_exit(install: &Install) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd")
+        .raw_arg("/C")
+        .raw_arg(removal_script(install))
+        // The inherited folder may be the install folder: cmd would lock it.
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    Ok(())
+}
+
+fn removal_script(install: &Install) -> String {
+    let exe = &install.exe;
+    let tmp = install.dir.join(format!("{}.tmp", paths::EXE_NAME));
+    let files = [
+        exe.clone(),
+        paths::new_next_to(exe),
+        paths::old_next_to(exe),
+        tmp,
+        marker_path(&install.dir),
+    ];
+    let files = files
+        .map(|file| format!("\"{}\"", file.display()))
+        .join(" ");
+    let dir = install.dir.display();
+    format!(
+        "for /l %i in (1,1,30) do @if exist \"{dir}\" \
+         (del /f /q {files} & rmdir \"{dir}\" & if exist \"{dir}\" ping -n 2 127.0.0.1) >nul 2>&1"
+    )
+}
+
 /// Ask the shell to rescan a folder; without it the Start Menu keeps a stale list.
 pub fn notify_shell(path: &Path) {
     #[cfg(windows)]
@@ -486,5 +522,34 @@ mod tests {
         let text = std::fs::read_to_string(marker_path(&dir)).unwrap();
         assert!(text.contains("user"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removal_deletes_our_files_and_keeps_foreign_ones() {
+        let root = std::env::temp_dir().join(format!("smp remove (x86) & {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in ["clean", "foreign"] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join(paths::EXE_NAME);
+            std::fs::write(&exe, "x").unwrap();
+            std::fs::write(paths::old_next_to(&exe), "x").unwrap();
+            std::fs::write(marker_path(&dir), "x").unwrap();
+            if name == "foreign" {
+                std::fs::write(dir.join("notes.txt"), "x").unwrap();
+            }
+            remove_files_after_exit(&Install { dir, exe }).unwrap();
+        }
+        let gone = |path: PathBuf| {
+            (0..100).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                !path.exists()
+            })
+        };
+        assert!(gone(root.join("clean")));
+        assert!(gone(root.join("foreign").join(paths::EXE_NAME)));
+        assert!(root.join("foreign").join("notes.txt").is_file());
+        // The second cmd retries while the foreign folder exists.
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

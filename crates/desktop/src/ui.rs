@@ -10,6 +10,7 @@ use crate::paint::{Color, Paint, Rect};
 use crate::paths;
 use crate::theme::{self, Palette};
 use crate::update;
+use crate::widgets::{icon, Variant};
 use crate::win;
 use crate::{validate, widgets};
 use anyhow::Result;
@@ -23,8 +24,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_TEXT_ALIGNMENT_LEADING,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, DispatchMessageW, GetMessageW, PostQuitMessage, TranslateMessage, MSG,
+    DestroyWindow, DispatchMessageW, GetMessageW, LoadCursorW, PostQuitMessage, SetCursor,
+    TranslateMessage, HTCLIENT, IDC_ARROW, IDC_IBEAM, MSG,
 };
 
 const ROW_H: f32 = 52.0;
@@ -52,6 +55,8 @@ enum Job {
     CacheDone(Track, Result<u64>),
     /// The audio file is on disk now; the UI starts playback on its own thread.
     TrackReady(PathBuf, f64),
+    /// The files are in place; holds the installed exe.
+    Installed(Result<PathBuf>),
 }
 
 pub struct App {
@@ -65,8 +70,7 @@ pub struct App {
     // install screen
     install_dir: String,
     install_cursor: widgets::TextCursor,
-    install_dir_focused: bool,
-    /// Mouse drag inside the focused path field selects text.
+    /// Mouse drag inside the focused text field selects text.
     text_select_drag: bool,
     /// Time of the last press in the field, to detect a double-click word.
     last_field_click: Option<std::time::Instant>,
@@ -80,11 +84,15 @@ pub struct App {
     /// same way.
     hover_control: Option<&'static str>,
     pressed_control: Option<&'static str>,
+    /// Since when the pointer rests on `hover_control` (delays the tooltip).
+    hover_since: std::time::Instant,
+    /// The update button is an icon: the window is too narrow for its label.
+    update_compact: bool,
+    /// The control that takes the keyboard. The ring is drawn only after
+    /// keyboard use, a mouse click moves the focus without it.
+    focus: Option<&'static str>,
+    focus_visible: bool,
     caret_blink: Option<std::time::Instant>,
-    /// A system modal dialog is open on this thread: do not present frames,
-    /// the nested dialog loop repaints us and a D2D Present would block the
-    /// dialog (and the dialog's own swapchain).
-    modal_open: bool,
     /// The Browse button was pressed: the folder picker runs from the
     /// message loop, not from inside the window procedure (a modal shell
     /// dialog shown from a WndProc re-enters the window code on the stack).
@@ -92,6 +100,7 @@ pub struct App {
 
     // login screen
     domain_input: String,
+    domain_cursor: widgets::TextCursor,
     login_pending: bool,
     logged_in_email: Option<String>,
     login_error: Option<String>,
@@ -101,8 +110,10 @@ pub struct App {
     playlist_id: i64,
     tracks: Vec<Track>,
     sorted: Vec<usize>,
+    /// Row the keyboard acts on.
     selected: Option<i64>,
     hover: Option<i64>,
+    pressed_row: Option<i64>,
     scroll: f32,
     loaded: bool,
     loading: bool,
@@ -112,7 +123,8 @@ pub struct App {
     playing: bool,
     current_track: Option<i64>,
     volume_drag: bool,
-    seek_drag: bool,
+    /// Position (0..1) under the held seek thumb, applied on release.
+    seek_drag: Option<f32>,
     cache_busy: Option<i64>,
 
     // ui bits
@@ -138,6 +150,61 @@ enum UpdateState {
     Downloading,
 }
 
+/// The enabled controls of the current frame. A disabled control is not here,
+/// so it takes no pointer, focus or key.
+#[derive(Clone, Default)]
+struct Controls(Vec<(&'static str, Rect)>);
+
+impl Controls {
+    fn insert(&mut self, id: &'static str, rect: Rect) {
+        self.0.push((id, rect));
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn get(&self, id: &str) -> Option<Rect> {
+        self.0.iter().find(|(key, _)| *key == id).map(|(_, r)| *r)
+    }
+    /// The topmost control at a point.
+    fn at(&self, x: f32, y: f32) -> Option<&'static str> {
+        let hit = self.0.iter().rev().find(|(_, r)| r.contains(x, y));
+        hit.map(|(id, _)| *id)
+    }
+    /// The control after (or before) *id* in the Tab order, wrapping around.
+    fn next(&self, id: Option<&'static str>, back: bool) -> Option<&'static str> {
+        let len = self.0.len();
+        if len == 0 {
+            return None;
+        }
+        let at = self.0.iter().position(|(key, _)| Some(*key) == id);
+        let index = match (at, back) {
+            (Some(i), false) => (i + 1) % len,
+            (Some(i), true) => (i + len - 1) % len,
+            (None, false) => 0,
+            (None, true) => len - 1,
+        };
+        Some(self.0[index].0)
+    }
+}
+
+/// Column headers of the track list.
+const HEADERS: [&str; 7] = [
+    "Название",
+    "Альбом",
+    "Год",
+    "Формат",
+    "Битрейт",
+    "Частота",
+    "Время",
+];
+
+/// Font size of the text fields.
+const FIELD_FONT: f32 = 13.0;
+
+fn is_field(id: &str) -> bool {
+    matches!(id, "install_dir" | "domain_field")
+}
+
 #[derive(Clone)]
 struct Layout {
     topbar: Rect,
@@ -146,7 +213,10 @@ struct Layout {
     player: Rect,
     seek: Rect,
     volume: Rect,
-    buttons: HashMap<&'static str, Rect>,
+    /// Enabled controls in drawing order, which is also the Tab order.
+    buttons: Controls,
+    /// Text area of the text field on the screen.
+    field_text: Rect,
     rows: Vec<(i64, Rect)>,
     settings: Rect,
 }
@@ -163,7 +233,8 @@ impl Layout {
             player: Layout::empty(),
             seek: Layout::empty(),
             volume: Layout::empty(),
-            buttons: HashMap::new(),
+            buttons: Controls::default(),
+            field_text: Layout::empty(),
             rows: Vec::new(),
             settings: Layout::empty(),
         }
@@ -171,7 +242,6 @@ impl Layout {
 }
 
 pub fn run(version: &str, commit: &str) -> Result<()> {
-    win::use_per_monitor_dpi();
     let _ = brand_icon();
     // A `.old` from the previous update is free to go now; a leftover `.new`
     // from an interrupted start is applied and the new exe takes over.
@@ -218,7 +288,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
 
     let api = Arc::new(Api::new(&config));
     let audio = AudioEngine::new();
-    audio.set_volume(config.volume);
+    audio.set_volume(if config.muted { 0.0 } else { config.volume });
 
     let app = App {
         hwnd,
@@ -229,7 +299,6 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         screen,
         install_dir: default_install_dir_text(),
         install_cursor: widgets::TextCursor::new(),
-        install_dir_focused: false,
         text_select_drag: false,
         last_field_click: None,
         install_path_check: validate::validate(&default_install_dir_text()),
@@ -238,10 +307,14 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         install_error: None,
         hover_control: None,
         pressed_control: None,
+        hover_since: std::time::Instant::now(),
+        update_compact: false,
+        focus: None,
+        focus_visible: false,
         caret_blink: None,
-        modal_open: false,
         pending_browse: false,
         domain_input: config.domain.clone(),
+        domain_cursor: widgets::TextCursor::new(),
         login_pending: false,
         logged_in_email: None,
         login_error: None,
@@ -251,6 +324,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         sorted: Vec::new(),
         selected: None,
         hover: None,
+        pressed_row: None,
         scroll: 0.0,
         loaded: false,
         loading: false,
@@ -258,7 +332,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         playing: false,
         current_track: None,
         volume_drag: false,
-        seek_drag: false,
+        seek_drag: None,
         cache_busy: None,
         settings_open: false,
         update_available: None,
@@ -302,13 +376,15 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
             // window procedure frame on the stack.
             let pending = app.borrow_mut().take_pending_browse();
             if let Some((hwnd, initial)) = pending {
-                app.borrow_mut().modal_open = true;
-                let picked = crate::picker::pick_folder(hwnd, "Выберите папку установки", &initial);
-                app.borrow_mut().modal_open = false;
+                let picked = crate::picker::pick_folder(hwnd, &initial);
                 app.borrow_mut().browse_for_folder(picked);
             }
         }
     }
+    // Free Direct2D here: released by the thread-local destructors at process
+    // exit it raises 0x87a, and the crash report delays the exit by seconds.
+    APP.with(|slot| slot.borrow_mut().take());
+    APP_KEEP.with(|slot| slot.borrow_mut().take());
     Ok(())
 }
 
@@ -328,6 +404,11 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     let app = unsafe { &*(app_ptr as *const RefCell<App>) };
     match msg {
         windows::Win32::UI::WindowsAndMessaging::WM_PAINT => {
+            // Without this Windows sends WM_PAINT again at once, and the timer,
+            // which has the lowest priority, almost never fires.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ValidateRect(hwnd, None);
+            }
             app.borrow_mut().paint_frame();
             LRESULT(0)
         }
@@ -336,9 +417,14 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let (w, h) = win::client_size(hwnd);
             app.paint.resize(w, h);
             app.layout = Layout::new();
+            app.invalidate();
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+            // Closing now would leave a half-copied program.
+            if app.borrow().installing {
+                return LRESULT(0);
+            }
             app.borrow_mut().on_close();
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -351,24 +437,53 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE => {
             let (x, y) = lparam_xy(lparam);
+            win::track_mouse_leave(hwnd);
             app.borrow_mut().on_mouse_move(x, y);
             LRESULT(0)
         }
-        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
-            let (x, y) = lparam_xy(lparam);
-            app.borrow_mut().on_click(x, y);
+        windows::Win32::UI::Controls::WM_MOUSELEAVE => {
+            app.borrow_mut().on_mouse_leave();
             LRESULT(0)
         }
-        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDBLCLK => {
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN
+        | windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDBLCLK => {
             let (x, y) = lparam_xy(lparam);
-            app.borrow_mut().on_click(x, y);
+            // The release must arrive here even outside the window.
+            unsafe { SetCapture(hwnd) };
+            app.borrow_mut().on_mouse_down(x, y);
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
-            let deferred = app.borrow_mut().on_mouse_up();
-            if let Some(DeferredAction::BrowseFolder) = deferred {
-                app.borrow_mut().pending_browse = true;
+            let (x, y) = lparam_xy(lparam);
+            let deferred = app.borrow_mut().on_mouse_up(x, y);
+            // Sends WM_CAPTURECHANGED at once, so the App must not be borrowed.
+            let _ = unsafe { ReleaseCapture() };
+            run_deferred(app, hwnd, deferred);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+            app.borrow_mut().cancel_press();
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+            if (lparam.0 & 0xffff) as u32 == HTCLIENT =>
+        {
+            let over_field = app.borrow().hover_control.is_some_and(is_field);
+            let shape = if over_field { IDC_IBEAM } else { IDC_ARROW };
+            unsafe {
+                if let Ok(cursor) = LoadCursorW(None, shape) {
+                    SetCursor(cursor);
+                }
             }
+            LRESULT(1)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_SETFOCUS
+        | windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
+            app.borrow_mut().invalidate();
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO => {
+            win::limit_min_size(hwnd, lparam);
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
@@ -378,26 +493,28 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         windows::Win32::UI::WindowsAndMessaging::WM_CHAR => {
             let ch = char::from_u32(wparam.0 as u32);
-            app.borrow_mut().on_char(ch, lparam);
+            app.borrow_mut().on_char(ch);
             LRESULT(0)
         }
-        windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
-            let (x, y) = lparam_xy(lparam);
-            let over_field = app.borrow_mut().on_right_click(x, y);
-            if over_field {
-                let hwnd_main = app.borrow().hwnd;
-                // lparam is already in physical client pixels, which is what
-                // ClientToScreen and the popup menu expect on a DPI-aware window.
-                let point = win::client_to_screen(hwnd_main, x as i32, y as i32);
-                let command = show_field_menu(hwnd_main, point.0, point.1);
-                if let Some(command) = command {
-                    app.borrow_mut().apply_field_command(command);
-                }
+        // Right click, the Menu key and Shift+F10 all arrive here.
+        windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU => {
+            let request = app.borrow_mut().field_menu_at(lparam);
+            let Some((x, y, enabled)) = request else {
+                return unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(
+                        hwnd, msg, wparam, lparam,
+                    )
+                };
+            };
+            if let Some(command) = show_field_menu(hwnd, x, y, enabled) {
+                app.borrow_mut().apply_field_command(command);
             }
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN => {
-            app.borrow_mut().on_key(wparam.0 as u16);
+            let repeat = lparam.0 & (1 << 30) != 0;
+            let deferred = app.borrow_mut().on_key(wparam.0 as u16, repeat);
+            run_deferred(app, hwnd, deferred);
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_TIMER => {
@@ -411,6 +528,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
             app.borrow_mut().scale = win::dpi_scale(hwnd);
             app.borrow_mut().paint.drop_target();
+            win::apply_suggested_rect(hwnd, lparam);
             LRESULT(0)
         }
         _ => unsafe {
@@ -425,53 +543,129 @@ fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
     (x, y)
 }
 
-/// Commands of the text field's right-click menu.
+/// Commands of the text field's context menu.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum FieldCommand {
     Cut,
     Copy,
     Paste,
+    Delete,
     SelectAll,
 }
 
-/// Show the native text-field context menu at screen (*x*, *y*). The menu is
-/// the standard Windows popup; the caller applies the chosen command.
-fn show_field_menu(hwnd: HWND, x: i32, y: i32) -> Option<FieldCommand> {
+/// Which commands of the field menu apply right now; the rest are greyed out.
+#[derive(Clone, Copy)]
+struct FieldMenuState {
+    selection: bool,
+    paste: bool,
+    select_all: bool,
+}
+
+/// One line of a popup menu.
+struct MenuItem {
+    label: String,
+    enabled: bool,
+    checked: bool,
+}
+
+/// Show the system popup menu at screen (*x*, *y*) and return the index of the
+/// picked item. None in *items* is a separator.
+fn popup_menu(hwnd: HWND, x: i32, y: i32, items: &[Option<MenuItem>]) -> Option<usize> {
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenuEx, MF_SEPARATOR, MF_STRING,
-        TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, TrackPopupMenuEx, MF_CHECKED, MF_GRAYED,
+        MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     };
-    const ID_CUT: usize = 1;
-    const ID_COPY: usize = 2;
-    const ID_PASTE: usize = 3;
-    const ID_SELECT_ALL: usize = 4;
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        let _ = AppendMenuW(menu, MF_STRING, ID_CUT, windows::core::w!("Вырезать"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_COPY, windows::core::w!("Копировать"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_PASTE, windows::core::w!("Вставить"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null());
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            ID_SELECT_ALL,
-            windows::core::w!("Выделить всё"),
-        );
-        let command = TrackPopupMenuEx(
-            menu,
-            (TPM_RETURNCMD | TPM_LEFTALIGN | TPM_BOTTOMALIGN).0,
-            x,
-            y,
-            hwnd,
-            None,
-        );
+        for (index, item) in items.iter().enumerate() {
+            let _ = match item {
+                Some(item) => {
+                    let mut flags = MF_STRING;
+                    if !item.enabled {
+                        flags |= MF_GRAYED;
+                    }
+                    if item.checked {
+                        flags |= MF_CHECKED;
+                    }
+                    let label = windows::core::HSTRING::from(item.label.as_str());
+                    AppendMenuW(menu, flags, index + 1, &label)
+                }
+                None => AppendMenuW(menu, MF_SEPARATOR, 0, windows::core::PCWSTR::null()),
+            };
+        }
+        let picked = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, hwnd, None);
         let _ = DestroyMenu(menu);
-        match command.0 as usize {
-            ID_CUT => Some(FieldCommand::Cut),
-            ID_COPY => Some(FieldCommand::Copy),
-            ID_PASTE => Some(FieldCommand::Paste),
-            ID_SELECT_ALL => Some(FieldCommand::SelectAll),
-            _ => None,
+        usize::try_from(picked.0).ok()?.checked_sub(1)
+    }
+}
+
+/// The menu of a text field, with the items and order of the Windows edit control.
+fn show_field_menu(hwnd: HWND, x: i32, y: i32, enabled: FieldMenuState) -> Option<FieldCommand> {
+    let commands = [
+        Some((FieldCommand::Cut, "Вырезать\tCtrl+X", enabled.selection)),
+        Some((FieldCommand::Copy, "Копировать\tCtrl+C", enabled.selection)),
+        Some((FieldCommand::Paste, "Вставить\tCtrl+V", enabled.paste)),
+        Some((FieldCommand::Delete, "Удалить\tDel", enabled.selection)),
+        None,
+        Some((
+            FieldCommand::SelectAll,
+            "Выделить все\tCtrl+A",
+            enabled.select_all,
+        )),
+    ];
+    let items = commands.map(|command| {
+        command.map(|(_, label, enabled)| MenuItem {
+            label: label.to_string(),
+            enabled,
+            checked: false,
+        })
+    });
+    let index = popup_menu(hwnd, x, y, &items)?;
+    commands[index].map(|command| command.0)
+}
+
+/// Values and labels of the theme setting.
+const THEMES: [(&str, &str); 3] = [
+    ("system", "Системная"),
+    ("light", "Светлая"),
+    ("dark", "Тёмная"),
+];
+
+/// Run an action that opens a menu or a dialog, with the `App` not borrowed.
+fn run_deferred(app: &RefCell<App>, hwnd: HWND, action: Option<DeferredAction>) {
+    match action {
+        None => {}
+        Some(DeferredAction::BrowseFolder) => app.borrow_mut().pending_browse = true,
+        Some(DeferredAction::PlaylistMenu) => {
+            let (x, y) = app.borrow().menu_origin("playlist");
+            let (ids, items): (Vec<i64>, Vec<_>) = {
+                let app = app.borrow();
+                let item = |pl: &Playlist| MenuItem {
+                    // "&" marks an access key in a menu, "&&" is the character.
+                    label: format!("{}\t{}", pl.name.replace('&', "&&"), pl.track_count),
+                    enabled: true,
+                    checked: pl.id == app.playlist_id,
+                };
+                let lists = app.playlists.iter();
+                lists.map(|pl| (pl.id, Some(item(pl)))).unzip()
+            };
+            if let Some(index) = popup_menu(hwnd, x, y, &items) {
+                app.borrow_mut().switch_playlist(ids[index]);
+            }
+        }
+        Some(DeferredAction::ThemeMenu) => {
+            let (x, y) = app.borrow().menu_origin("theme_menu");
+            let current = app.borrow().config.theme.clone();
+            let items = THEMES.map(|(value, label)| {
+                Some(MenuItem {
+                    label: label.to_string(),
+                    enabled: true,
+                    checked: value == current,
+                })
+            });
+            if let Some(index) = popup_menu(hwnd, x, y, &items) {
+                app.borrow_mut().set_theme(THEMES[index].0);
+            }
         }
     }
 }
@@ -481,6 +675,8 @@ fn show_field_menu(hwnd: HWND, x: i32, y: i32) -> Option<FieldCommand> {
 #[derive(Clone, Copy, PartialEq)]
 enum DeferredAction {
     BrowseFolder,
+    PlaylistMenu,
+    ThemeMenu,
 }
 
 /// The default install folder as text for the field.
@@ -507,15 +703,16 @@ impl App {
         self.login_pending = false;
         self.login_error = None;
         if self.config.domain.trim().is_empty() {
-            self.screen = Screen::Login;
+            self.show_login();
             return;
         }
         self.screen = Screen::Library;
+        self.focus = None;
         if let Some(token) = self.config.plain_token() {
             if let Some(claims) = auth::decode_claims(&token) {
                 if auth::is_expired(&claims, chrono::Utc::now().timestamp()) {
+                    self.show_login();
                     self.login_error = Some("Сессия истекла. Войдите снова.".to_string());
-                    self.screen = Screen::Login;
                     return;
                 }
                 self.logged_in_email = claims.email;
@@ -524,6 +721,18 @@ impl App {
         self.api.apply(&self.config);
         self.start_reload();
         self.start_version_fetch();
+    }
+
+    /// Open the login screen with the caret in the domain field.
+    fn show_login(&mut self) {
+        self.screen = Screen::Login;
+        self.settings_open = false;
+        self.login_pending = false;
+        self.login_error = None;
+        self.domain_input = self.config.domain.clone();
+        self.domain_cursor.move_end(&self.domain_input, false);
+        self.focus = Some("domain_field");
+        self.caret_blink = Some(std::time::Instant::now());
     }
 
     fn start_reload(&mut self) {
@@ -571,6 +780,10 @@ impl App {
     fn on_timer(&mut self) {
         self.drain_jobs();
         self.poll_auth_callback();
+        let finished = &self.audio.shared.finished;
+        if self.playing && finished.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.track_finished();
+        }
         // Keep drawing alive while the player bar updates.
         self.invalidate();
     }
@@ -587,12 +800,11 @@ impl App {
             match job {
                 Job::Playlists(list, _sync, err) => {
                     self.loading = false;
-                    if let Some(message) = err {
-                        if message.contains("UNAUTHORIZED") {
-                            self.require_login();
-                            continue;
-                        }
+                    if err.as_deref().is_some_and(|m| m.contains("UNAUTHORIZED")) {
+                        self.require_login();
+                        continue;
                     }
+                    self.error = err;
                     self.playlists = list;
                     if !self.playlists.is_empty() {
                         let exists = self.playlists.iter().any(|p| p.id == self.playlist_id);
@@ -616,6 +828,7 @@ impl App {
                 Job::Tracks(id, tracks) => {
                     self.loading = false;
                     self.loaded = true;
+                    self.error = None;
                     if id == self.playlist_id {
                         self.tracks = tracks;
                         self.rebuild_sorted();
@@ -667,9 +880,22 @@ impl App {
                         let _ = &track;
                     }
                 }
+                Job::Installed(Ok(exe)) => {
+                    // The installed copy waits until this process is gone.
+                    let _ = std::process::Command::new(&exe).spawn();
+                    self.on_close();
+                    unsafe { PostQuitMessage(0) };
+                }
+                Job::Installed(Err(err)) => {
+                    self.installing = false;
+                    self.install_error = Some(err.to_string());
+                }
                 Job::TrackReady(path, start_s) => {
-                    self.audio.play(path, start_s);
-                    self.playing = true;
+                    // Another track may be chosen, or pause pressed, meanwhile.
+                    let wanted = self.current().map(|track| self.cache_path_for(&track));
+                    if self.playing && wanted.as_ref() == Some(&path) {
+                        self.audio.play(path, start_s);
+                    }
                 }
             }
         }
@@ -683,9 +909,8 @@ impl App {
         let _ = self.config.save();
         self.api.apply(&self.config);
         self.logged_in_email = None;
-        self.screen = Screen::Login;
+        self.show_login();
         self.login_error = Some("Сессия истекла. Войдите снова.".to_string());
-        self.login_pending = false;
     }
 
     fn load_tracks(&mut self) {
@@ -787,7 +1012,7 @@ impl App {
 
     fn persist_playback(&mut self) {
         if let Some(track_id) = self.current_track {
-            let position = self.audio.shared.position_s();
+            let position = self.position();
             self.config
                 .remember_playback(self.playlist_id, track_id, position);
         }
@@ -795,126 +1020,144 @@ impl App {
 
     // ---------------- input ----------------
 
-    fn on_mouse_move(&mut self, x: f32, y: f32) {
-        self.mouse = (x / self.scale, y / self.scale);
-        let (mx, my) = self.mouse;
-        if self.seek_drag {
-            if let Some(track) = self.current() {
-                let duration = track
-                    .duration_s
-                    .unwrap_or_else(|| self.audio.shared.duration_s());
-                if duration > 0.0 && self.layout.seek.w() > 0.0 {
-                    let ratio = ((mx - self.layout.seek.l) / self.layout.seek.w()).clamp(0.0, 1.0);
-                    let at = ratio as f64 * duration;
-                    let path = self.cache_path_for(&track);
-                    self.audio.seek(path, at);
-                }
+    /// The focused text field with its caret.
+    fn focused_field(&mut self) -> Option<(&mut String, &mut widgets::TextCursor, &Paint)> {
+        match (self.screen, self.focus) {
+            (Screen::Install, Some("install_dir")) => {
+                Some((&mut self.install_dir, &mut self.install_cursor, &self.paint))
             }
-        }
-        if self.volume_drag && self.layout.volume.w() > 0.0 {
-            let ratio = ((mx - self.layout.volume.l) / self.layout.volume.w()).clamp(0.0, 1.0);
-            self.set_volume(ratio);
-        }
-        // Dragging inside the focused path field extends the selection.
-        if self.text_select_drag && self.install_dir_focused {
-            let text_rect = self
-                .layout
-                .buttons
-                .get("install_dir_text")
-                .copied()
-                .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-            let rel_x = mx - text_rect.l + self.install_cursor.scroll_x;
-            self.install_cursor.drag_to(
-                &self.paint,
-                &self.install_dir,
-                13.0,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                rel_x,
-            );
-            self.caret_blink = Some(std::time::Instant::now());
-        }
-        // Hover row.
-        self.hover = None;
-        for (id, rect) in &self.layout.rows {
-            if rect.contains(mx, my) {
-                self.hover = Some(*id);
-                break;
+            (Screen::Login, Some("domain_field")) => {
+                Some((&mut self.domain_input, &mut self.domain_cursor, &self.paint))
             }
+            _ => None,
         }
-        // Hover control: the topmost named button under the pointer.
-        self.hover_control = self
-            .layout
-            .buttons
-            .iter()
-            .find(|(_, rect)| rect.contains(mx, my))
-            .map(|(id, _)| *id);
+    }
+
+    /// The text of the focused field changed: refresh what depends on it.
+    fn field_changed(&mut self) {
+        if self.screen == Screen::Install {
+            self.install_error = None;
+            self.revalidate_install_path();
+        } else {
+            self.login_error = None;
+        }
+    }
+
+    /// Restart the blink with the caret visible.
+    fn show_caret(&mut self) {
+        self.caret_blink = Some(std::time::Instant::now());
         self.invalidate();
     }
 
-    /// Mouse button pressed: remember what was hit so the control draws pressed.
-    fn on_mouse_down(&mut self) {
+    fn slider_ratio(rect: Rect, x: f32) -> f32 {
+        ((x - rect.l) / rect.w().max(1.0)).clamp(0.0, 1.0)
+    }
+
+    fn row_at(&self, x: f32, y: f32) -> Option<i64> {
+        let hit = self.layout.rows.iter().find(|(_, r)| r.contains(x, y));
+        hit.map(|(id, _)| *id)
+    }
+
+    fn on_mouse_move(&mut self, x: f32, y: f32) {
+        self.mouse = (x / self.scale, y / self.scale);
         let (mx, my) = self.mouse;
-        self.pressed_control = self
-            .layout
-            .buttons
-            .iter()
-            .find(|(_, rect)| rect.contains(mx, my))
-            .map(|(id, _)| *id);
-        if self.screen == Screen::Install {
-            let over_field = self
-                .layout
-                .buttons
-                .get("install_dir")
-                .map(|r| r.contains(mx, my))
-                .unwrap_or(false);
-            if over_field {
-                self.install_dir_focused = true;
-                self.caret_blink = Some(std::time::Instant::now());
-                // Caret goes to the clicked character; a second press within
-                // the double-click time selects the word under the pointer.
-                let text_rect = self
-                    .layout
-                    .buttons
-                    .get("install_dir_text")
-                    .copied()
-                    .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                let rel_x = mx - text_rect.l + self.install_cursor.scroll_x;
-                let double = self
-                    .last_field_click
-                    .map(|at| at.elapsed().as_millis() <= 400)
-                    .unwrap_or(false);
-                self.last_field_click = Some(std::time::Instant::now());
-                if double {
-                    let index = self.install_cursor.index_from_x(
-                        &self.paint,
-                        &self.install_dir,
-                        13.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        rel_x,
-                    );
-                    self.install_cursor.select_word_at(&self.install_dir, index);
-                    self.text_select_drag = false;
-                } else {
-                    let mut cursor = self.install_cursor.clone();
-                    cursor.set_from_click(
-                        &self.paint,
-                        &self.install_dir,
-                        13.0,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        rel_x,
-                    );
-                    cursor.begin_selection();
-                    self.install_cursor = cursor;
-                    self.text_select_drag = true;
-                }
-                self.invalidate();
-                return;
+        if self.seek_drag.is_some() {
+            self.seek_drag = Some(Self::slider_ratio(self.layout.seek, mx));
+        }
+        if self.volume_drag {
+            self.set_volume(Self::slider_ratio(self.layout.volume, mx));
+        }
+        // Dragging inside a text field extends the selection.
+        if self.text_select_drag {
+            let left = self.layout.field_text.l;
+            if let Some((text, cursor, paint)) = self.focused_field() {
+                let rel_x = mx - left + cursor.scroll_x;
+                cursor.drag_to(paint, text, FIELD_FONT, DWRITE_FONT_WEIGHT_NORMAL, rel_x);
             }
-            // Any other press on the dialog blurs the field.
-            self.install_dir_focused = false;
-            self.text_select_drag = false;
+            self.show_caret();
+        }
+        let over = self.layout.buttons.at(mx, my);
+        if over != self.hover_control {
+            self.hover_since = std::time::Instant::now();
+        }
+        self.hover_control = over;
+        self.hover = if over == Some("tracks") {
+            self.row_at(mx, my)
+        } else {
+            None
+        };
+        self.invalidate();
+    }
+
+    fn on_mouse_leave(&mut self) {
+        self.hover_control = None;
+        self.hover = None;
+        self.invalidate();
+    }
+
+    /// Forget a press that will get no release (the capture went elsewhere).
+    fn cancel_press(&mut self) {
+        self.pressed_control = None;
+        self.pressed_row = None;
+        self.seek_drag = None;
+        self.volume_drag = false;
+        self.text_select_drag = false;
+        self.invalidate();
+    }
+
+    /// Mouse button pressed: focus the control and draw it pressed. Buttons act
+    /// on release, sliders and text fields follow the pointer from here.
+    fn on_mouse_down(&mut self, x: f32, y: f32) {
+        self.mouse = (x / self.scale, y / self.scale);
+        let (mx, my) = self.mouse;
+        let hit = self.layout.buttons.at(mx, my);
+        if self.settings_open && !self.layout.settings.contains(mx, my) {
+            self.close_settings();
+            self.focus_visible = false;
+            return;
+        }
+        self.pressed_control = hit;
+        self.focus = hit;
+        self.focus_visible = false;
+        match hit {
+            Some("seek") => self.seek_drag = Some(Self::slider_ratio(self.layout.seek, mx)),
+            Some("volume") => {
+                self.volume_drag = true;
+                self.set_volume(Self::slider_ratio(self.layout.volume, mx));
+            }
+            Some("tracks") => {
+                self.pressed_row = self.row_at(mx, my);
+                self.selected = self.pressed_row.or(self.selected);
+            }
+            Some(id) if is_field(id) => self.press_field(mx),
+            _ => {}
         }
         self.invalidate();
+    }
+
+    /// Put the caret at the clicked character. A second press within the
+    /// double-click time selects the word, a press with Shift extends.
+    fn press_field(&mut self, mx: f32) {
+        let double = self
+            .last_field_click
+            .is_some_and(|at| at.elapsed().as_millis() <= 400);
+        self.last_field_click = Some(std::time::Instant::now());
+        self.text_select_drag = !double;
+        let left = self.layout.field_text.l;
+        if let Some((text, cursor, paint)) = self.focused_field() {
+            let rel_x = mx - left + cursor.scroll_x;
+            let weight = DWRITE_FONT_WEIGHT_NORMAL;
+            if double {
+                let index = cursor.index_from_x(paint, text, FIELD_FONT, weight, rel_x);
+                cursor.select_word_at(text, index);
+            } else if key_down(0x10) {
+                cursor.drag_to(paint, text, FIELD_FONT, weight, rel_x);
+            } else {
+                cursor.set_from_click(paint, text, FIELD_FONT, weight, rel_x);
+                cursor.begin_selection();
+            }
+        }
+        self.show_caret();
     }
 
     /// Take the pending Browse request (cleared when read).
@@ -926,112 +1169,253 @@ impl App {
         Some((self.hwnd, self.install_dir.clone()))
     }
 
-    /// Right-click in a text field: focus it and report whether the click was
-    /// inside one (the caller then shows the context menu).
-    fn on_right_click(&mut self, x: f32, y: f32) -> bool {
-        let (mx, my) = (x / self.scale, y / self.scale);
-        self.mouse = (mx, my);
-        if self.screen == Screen::Install {
-            let over_field = self
-                .layout
-                .buttons
-                .get("install_dir")
-                .map(|r| r.contains(mx, my))
-                .unwrap_or(false);
-            if over_field {
-                self.install_dir_focused = true;
-                self.caret_blink = Some(std::time::Instant::now());
-                self.invalidate();
-                return true;
-            }
-        }
-        false
+    /// Where to open the text field menu for a WM_CONTEXTMENU, in screen pixels,
+    /// and which commands apply. None when the request is not for a field.
+    fn field_menu_at(&mut self, lparam: LPARAM) -> Option<(i32, i32, FieldMenuState)> {
+        use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+        let origin = win::client_to_screen(self.hwnd, 0, 0);
+        let (x, y) = if lparam.0 == -1 {
+            // From the keyboard: open under the field that has the focus.
+            self.focus
+                .filter(|id| is_field(id))
+                .map(|id| self.menu_origin(id))?
+        } else {
+            let (x, y) = lparam_xy(lparam);
+            let id = self.layout.buttons.at(
+                (x - origin.0 as f32) / self.scale,
+                (y - origin.1 as f32) / self.scale,
+            );
+            self.focus = Some(id.filter(|id| is_field(id))?);
+            (x as i32, y as i32)
+        };
+        self.show_caret();
+        let (text, cursor, _) = self.focused_field()?;
+        let selection = cursor.selection(text);
+        let len = text.chars().count();
+        let unicode = windows::Win32::System::Ole::CF_UNICODETEXT.0 as u32;
+        let state = FieldMenuState {
+            selection: selection.is_some(),
+            paste: unsafe { IsClipboardFormatAvailable(unicode) }.is_ok(),
+            select_all: len > 0 && selection != Some((0, len)),
+        };
+        Some((x, y, state))
     }
 
-    /// Apply a command picked in the text field's context menu.
+    /// Apply a command of the text field menu or its shortcut.
     fn apply_field_command(&mut self, command: FieldCommand) {
-        if self.screen != Screen::Install || !self.install_dir_focused {
+        let Some((text, cursor, _)) = self.focused_field() else {
             return;
-        }
-        let selection = self.install_cursor.selection(&self.install_dir);
-        match command {
+        };
+        let selection = cursor.selection(text);
+        let changed = match command {
             FieldCommand::Cut => {
-                copy_selection(&self.install_dir, selection);
-                if self.install_cursor.delete_selection(&mut self.install_dir) {
-                    self.revalidate_install_path();
-                }
+                copy_selection(text, selection);
+                cursor.delete_selection(text)
             }
-            FieldCommand::Copy => copy_selection(&self.install_dir, selection),
-            FieldCommand::Paste => {
-                if let Some(text) = read_clipboard_text() {
-                    self.install_cursor.insert_str(&mut self.install_dir, &text);
-                    self.revalidate_install_path();
-                }
+            FieldCommand::Copy => {
+                copy_selection(text, selection);
+                false
             }
-            FieldCommand::SelectAll => self.install_cursor.select_all(&self.install_dir),
+            FieldCommand::Paste => match read_clipboard_text() {
+                Some(input) => {
+                    cursor.insert_str(text, input.trim());
+                    true
+                }
+                None => false,
+            },
+            FieldCommand::Delete => cursor.delete_selection(text),
+            FieldCommand::SelectAll => {
+                cursor.select_all(text);
+                false
+            }
+        };
+        if changed {
+            self.field_changed();
         }
-        self.caret_blink = Some(std::time::Instant::now());
-        self.invalidate();
+        self.show_caret();
+    }
+
+    /// Screen point under the left edge of a control, where its menu opens.
+    fn menu_origin(&self, id: &str) -> (i32, i32) {
+        let rect = self.layout.buttons.get(id).unwrap_or_default();
+        win::client_to_screen(
+            self.hwnd,
+            (rect.l * self.scale) as i32,
+            ((rect.b + 2.0) * self.scale) as i32,
+        )
     }
 
     /// Mouse button released: fire the control's action at release time, the
     /// way native buttons do, so a press can be cancelled by dragging off.
-    /// Returns an action that must run after the App borrow is released (the
-    /// modal folder picker pumps messages, and a borrowed App would panic
-    /// when the window repaints inside the dialog).
-    fn on_mouse_up(&mut self) -> Option<DeferredAction> {
-        let released = self.pressed_control.take();
+    /// Returns an action that must run after the App borrow is released (a menu
+    /// or a dialog pumps messages, and a borrowed App would panic when the
+    /// window repaints meanwhile).
+    fn on_mouse_up(&mut self, x: f32, y: f32) -> Option<DeferredAction> {
+        self.mouse = (x / self.scale, y / self.scale);
         let (mx, my) = self.mouse;
-        let mut deferred = None;
-        if let Some(id) = released {
-            if let Some(rect) = self.layout.buttons.get(id).copied() {
-                if rect.contains(mx, my) {
-                    deferred = self.activate_control(id);
-                }
-            }
+        let pressed = self.pressed_control.take();
+        let row = self.pressed_row.take();
+        if let Some(ratio) = self.seek_drag.take() {
+            self.seek_to(ratio as f64 * self.duration());
         }
-        self.seek_drag = false;
-        self.volume_drag = false;
-        self.text_select_drag = false;
-        self.invalidate();
-        deferred
+        if self.volume_drag {
+            let _ = self.config.save();
+        }
+        self.cancel_press();
+        let id = pressed.filter(|id| self.layout.buttons.at(mx, my) == Some(*id))?;
+        if id == "tracks" && (row.is_none() || row != self.row_at(mx, my)) {
+            return None;
+        }
+        self.activate_control(id)
     }
 
-    /// Fire the action of a named control (shared by click and release paths).
+    /// Fire the action of an enabled control (a click, Enter or Space).
     fn activate_control(&mut self, id: &'static str) -> Option<DeferredAction> {
-        let mut deferred = None;
-        match self.screen {
-            Screen::Install => match id {
-                "dialog_ok" => {
-                    if !self.installing && self.install_path_check.is_ok() {
-                        self.do_install();
+        self.invalidate();
+        match id {
+            // Install and login screens.
+            "dialog_ok" => self.do_install(),
+            "browse" => return Some(DeferredAction::BrowseFolder),
+            "desktop_toggle" => self.desktop_shortcut = !self.desktop_shortcut,
+            "login_submit" => self.do_login(),
+            // Top bar.
+            "playlist" => return Some(DeferredAction::PlaylistMenu),
+            "refresh" => self.start_reload(),
+            "sort_number" | "sort_title" | "sort_artist" => {
+                self.config.sort = rect_str(id).to_string();
+                let _ = self.config.save();
+                self.rebuild_sorted();
+            }
+            "sort_dir" => {
+                let next = if self.config.sort_dir == "asc" {
+                    "desc"
+                } else {
+                    "asc"
+                };
+                self.config.sort_dir = next.to_string();
+                let _ = self.config.save();
+                self.rebuild_sorted();
+            }
+            "update" => self.click_update(),
+            "theme" => self.set_theme(theme::cycle(&self.config.theme)),
+            "settings" => {
+                self.settings_open = true;
+                self.focus = Some("settings_close");
+            }
+            // Settings panel.
+            "settings_close" => self.close_settings(),
+            "theme_menu" => return Some(DeferredAction::ThemeMenu),
+            "clear_cache" => {
+                if let Ok(dir) = paths::cache_dir() {
+                    let _ = crate::api::clear_cache(&dir);
+                }
+                self.toast("Кэш очищен".to_string());
+            }
+            // Changing the domain requires a re-login.
+            "domain_edit" => self.show_login(),
+            "logout" => self.logout(),
+            // Track list and player bar.
+            "tracks" => {
+                if let Some(id) = self.selected {
+                    if self.current_track == Some(id) {
+                        self.toggle_play();
+                    } else {
+                        self.play_track(id, 0.0);
                     }
-                }
-                "browse" => {
-                    if !self.installing {
-                        deferred = Some(DeferredAction::BrowseFolder);
-                    }
-                }
-                "desktop_toggle" => {
-                    if !self.installing {
-                        self.desktop_shortcut = !self.desktop_shortcut;
-                    }
-                }
-                "install_dir" => {
-                    self.install_dir_focused = true;
-                    self.caret_blink = Some(std::time::Instant::now());
-                }
-                _ => {}
-            },
-            Screen::Login => {
-                if id == "login_submit" {
-                    self.do_login();
                 }
             }
-            Screen::Library => self.activate_library_control(id),
+            "prev" => self.next_track(-1),
+            "play" => self.toggle_play(),
+            "next" => self.next_track(1),
+            "repeat" => {
+                let next = match self.config.repeat.as_str() {
+                    "off" => "all",
+                    "all" => "one",
+                    _ => "off",
+                };
+                self.config.repeat = next.to_string();
+                let _ = self.config.save();
+            }
+            "shuffle" => {
+                self.config.shuffle = !self.config.shuffle;
+                let _ = self.config.save();
+            }
+            "mute" => {
+                self.config.muted = !self.is_muted();
+                if !self.config.muted && self.config.volume <= 0.001 {
+                    self.config.volume = 1.0;
+                }
+                self.audio.set_volume(if self.config.muted {
+                    0.0
+                } else {
+                    self.config.volume
+                });
+                let _ = self.config.save();
+            }
+            _ => {}
         }
+        None
+    }
+
+    fn close_settings(&mut self) {
+        self.settings_open = false;
+        self.focus = Some("settings");
         self.invalidate();
-        deferred
+    }
+
+    fn is_muted(&self) -> bool {
+        self.config.muted || self.config.volume <= 0.001
+    }
+
+    /// Length of the current track in seconds.
+    fn duration(&self) -> f64 {
+        self.current().map_or(0.0, |track| {
+            track
+                .duration_s
+                .unwrap_or_else(|| self.audio.shared.duration_s())
+        })
+    }
+
+    /// Has the audio worker got the current track? Not after a restart: the
+    /// track is remembered, but nothing is loaded yet.
+    fn audio_loaded(&self) -> bool {
+        let started = &self.audio.shared.started;
+        started.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Play position in seconds, or the remembered one before the first play.
+    fn position(&self) -> f64 {
+        if self.audio_loaded() {
+            return self.audio.shared.position_s();
+        }
+        let saved = self.config.playback(self.playlist_id);
+        saved
+            .filter(|saved| Some(saved.track_id) == self.current_track)
+            .map_or(0.0, |saved| saved.position_s)
+    }
+
+    fn seek_to(&mut self, at: f64) {
+        let Some(track) = self.current() else { return };
+        let at = at.clamp(0.0, self.duration());
+        if self.audio_loaded() {
+            self.audio.seek(self.cache_path_for(&track), at);
+        } else {
+            self.play_track(track.id, at);
+        }
+    }
+
+    /// The track played to its end: go on as repeat and shuffle say.
+    fn track_finished(&mut self) {
+        let last = self.sorted.last().map(|&i| self.tracks[i].id);
+        match self.current_track {
+            Some(id) if self.config.repeat == "one" => self.play_track(id, 0.0),
+            Some(id) if self.config.repeat == "off" && !self.config.shuffle && last == Some(id) => {
+                self.playing = false;
+                self.audio.stop();
+                self.config.remember_playback(self.playlist_id, id, 0.0);
+            }
+            _ => self.next_track(1),
+        }
     }
 
     fn set_volume(&mut self, ratio: f32) {
@@ -1067,6 +1451,7 @@ impl App {
         }
         // Not cached yet: download into the cache, then the worker reports
         // TrackReady and playback starts from there.
+        self.audio.stop();
         self.cache_and_play(track, start_s);
     }
 
@@ -1102,8 +1487,12 @@ impl App {
             self.audio.pause();
         } else {
             self.playing = true;
-            if self.current_track.is_some() {
-                self.audio.resume();
+            if let Some(id) = self.current_track {
+                if self.audio_loaded() {
+                    self.audio.resume();
+                } else {
+                    self.play_track(id, self.position());
+                }
             } else if let Some(&first) = self.sorted.first() {
                 let id = self.tracks[first].id;
                 self.play_track(id, 0.0);
@@ -1121,6 +1510,12 @@ impl App {
             .and_then(|id| self.sorted.iter().position(|&i| self.tracks[i].id == id));
         let len = self.sorted.len() as i32;
         let next = match current_index {
+            Some(index) if self.config.shuffle && direction > 0 && len > 1 => {
+                // Any track but this one; the clock is random enough here.
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let ticks = now.map_or(0, |d| d.subsec_nanos() / 100) as i32;
+                (index as i32 + 1 + ticks % (len - 1)) % len
+            }
             Some(index) => (index as i32 + direction + len) % len,
             None => 0,
         };
@@ -1128,40 +1523,19 @@ impl App {
         self.play_track(id, 0.0);
     }
 
-    fn on_click(&mut self, x: f32, y: f32) {
-        let (mx, my) = (x / self.scale, y / self.scale);
-        self.mouse = (mx, my);
-        // On the library screen the clickable surface is a mix of rows,
-        // sliders and small buttons, so it keeps the direct click path; the
-        // install/login screens go through the press/release control flow.
-        if self.screen == Screen::Library {
-            self.click_library(mx, my);
-        } else {
-            self.on_mouse_down();
-        }
-        self.invalidate();
-    }
-
-    /// Actions of the named controls on the library screen (the rest of the
-    /// library interactions stay in `click_library`).
-    fn activate_library_control(&mut self, id: &'static str) {
-        match id {
-            "settings" => self.settings_open = true,
-            "theme" => self.toggle_theme(),
-            "update" => self.click_update(),
-            _ => {}
-        }
-    }
-
-    /// Show the native folder picker and sync the result back into the field.
-    /// Called without an active App borrow: the dialog pumps messages, and a
-    /// borrow held across it would panic when the window repaints.
-    fn browse_for_folder(&mut self, picked: Option<PathBuf>) {
-        if let Some(dir) = picked {
-            self.install_dir = dir.to_string_lossy().to_string();
-            self.install_cursor.clamp_to(&self.install_dir);
-            self.install_path_check = validate::validate(&self.install_dir);
-            self.install_error = None;
+    /// Sync the folder dialog result back into the field.
+    fn browse_for_folder(&mut self, picked: windows::core::Result<Option<PathBuf>>) {
+        match picked {
+            Ok(Some(dir)) => {
+                self.install_dir = paths::install_dir_in(dir).to_string_lossy().to_string();
+                self.install_cursor.clamp_to(&self.install_dir);
+                self.install_path_check = validate::validate(&self.install_dir);
+                self.install_error = None;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.install_error = Some(format!("Не удалось открыть диалог: {err}"));
+            }
         }
     }
 
@@ -1171,31 +1545,24 @@ impl App {
     }
 
     fn do_install(&mut self) {
+        // The validated path has its `%VAR%` parts expanded, the field text does not.
+        let validate::PathCheck::Ok(dir) = self.install_path_check.clone() else {
+            return;
+        };
         self.installing = true;
-        if self.install_dir.trim().is_empty() {
-            self.install_dir = paths::default_install_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-        }
-        let dir = paths::tidy_path(&self.install_dir);
-        let version = update::current_version().to_string();
-        match install::install_into(&dir, &version) {
-            Ok(exe) => {
-                if self.desktop_shortcut {
-                    let _ = install::create_desktop_shortcut(&dir, &exe);
-                }
-                self.toast("Soundmini Player установлен".to_string());
-                // Restart from the installed folder once this process is gone:
-                // the new copy would otherwise hit the single-instance mutex.
-                spawn_after_exit(&exe);
-                self.on_close();
-                unsafe { PostQuitMessage(0) };
+        self.focus = None;
+        self.install_error = None;
+        let desktop = self.desktop_shortcut;
+        let hwnd = self.hwnd.0 as isize;
+        // Off the UI thread, so the window shows the progress at once.
+        std::thread::spawn(move || {
+            let result = install::install_into(&dir, update::current_version());
+            if let (Ok(exe), true) = (&result, desktop) {
+                let _ = install::create_desktop_shortcut(&dir, exe);
             }
-            Err(err) => {
-                self.installing = false;
-                self.install_error = Some(err.to_string());
-            }
-        }
+            send_job(hwnd, Job::Installed(result));
+            win::wake(hwnd, win::WM_SMP_DATA);
+        });
     }
 
     fn do_login(&mut self) {
@@ -1214,13 +1581,14 @@ impl App {
         let _ = self.config.save();
         self.api.apply(&self.config);
         self.login_error = None;
-        self.login_pending = true;
+        let waiting = std::mem::replace(&mut self.login_pending, true);
 
         // The browser opens the sitehub callback; Access returns the token
         // through `soundmini://callback`, handled by `--uri`.
         let state = nonce();
         let url = auth::login_url(&domain, &state);
-        let _ = unsafe {
+        // Off the UI thread: the shell may pump messages while the App is borrowed.
+        std::thread::spawn(move || unsafe {
             windows::Win32::UI::Shell::ShellExecuteW(
                 None,
                 windows::core::w!("open"),
@@ -1228,9 +1596,11 @@ impl App {
                 windows::core::PCWSTR::null(),
                 windows::core::PCWSTR::null(),
                 windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-            )
-        };
-        self.swing_to_login();
+            );
+        });
+        if !waiting {
+            self.swing_to_login();
+        }
     }
 
     /// Wait in the background for the token to land in the config file.
@@ -1247,211 +1617,6 @@ impl App {
                 }
             }
         });
-    }
-
-    fn click_library(&mut self, mx: f32, my: f32) {
-        // Settings panel overlay first.
-        if self.settings_open {
-            if let Some(rect) = self.layout.buttons.get("settings_close") {
-                if rect.contains(mx, my) {
-                    self.settings_open = false;
-                    return;
-                }
-            }
-            if let Some(rect) = self.layout.buttons.get("logout") {
-                if rect.contains(mx, my) {
-                    self.logout();
-                    return;
-                }
-            }
-            if let Some(rect) = self.layout.buttons.get("clear_cache") {
-                if rect.contains(mx, my) {
-                    if let Ok(dir) = paths::cache_dir() {
-                        let _ = crate::api::clear_cache(&dir);
-                    }
-                    self.toast("Кэш очищен".to_string());
-                    return;
-                }
-            }
-            if let Some(rect) = self.layout.buttons.get("theme_cycle") {
-                if rect.contains(mx, my) {
-                    self.toggle_theme();
-                    return;
-                }
-            }
-            if let Some(rect) = self.layout.buttons.get("domain_edit") {
-                if rect.contains(mx, my) {
-                    // Changing the domain requires a re-login.
-                    self.screen = Screen::Login;
-                    self.settings_open = false;
-                    self.domain_input = self.config.domain.clone();
-                    return;
-                }
-            }
-            return;
-        }
-
-        // Top bar buttons.
-        if let Some(rect) = self.layout.buttons.get("settings") {
-            if rect.contains(mx, my) {
-                self.settings_open = true;
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("theme") {
-            if rect.contains(mx, my) {
-                self.toggle_theme();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("refresh") {
-            if rect.contains(mx, my) {
-                self.start_reload();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("update") {
-            if rect.contains(mx, my) {
-                self.click_update();
-                return;
-            }
-        }
-        for (key, sort) in [
-            ("sort_number", "number"),
-            ("sort_title", "title"),
-            ("sort_artist", "artist"),
-        ] {
-            if let Some(rect) = self.layout.buttons.get(key) {
-                if rect.contains(mx, my) {
-                    self.config.sort = sort.to_string();
-                    let _ = self.config.save();
-                    self.rebuild_sorted();
-                    return;
-                }
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("sort_dir") {
-            if rect.contains(mx, my) {
-                self.config.sort_dir = if self.config.sort_dir == "asc" {
-                    "desc".into()
-                } else {
-                    "asc".into()
-                };
-                let _ = self.config.save();
-                self.rebuild_sorted();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("playlist") {
-            if rect.contains(mx, my) {
-                // Cycle playlists with the picker.
-                if !self.playlists.is_empty() {
-                    let index = self
-                        .playlists
-                        .iter()
-                        .position(|p| p.id == self.playlist_id)
-                        .unwrap_or(0);
-                    let next = self.playlists[(index + 1) % self.playlists.len()].id;
-                    self.switch_playlist(next);
-                }
-                return;
-            }
-        }
-
-        // Player bar.
-        if let Some(rect) = self.layout.buttons.get("play") {
-            if rect.contains(mx, my) {
-                self.toggle_play();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("prev") {
-            if rect.contains(mx, my) {
-                self.next_track(-1);
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("next") {
-            if rect.contains(mx, my) {
-                self.next_track(1);
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("repeat") {
-            if rect.contains(mx, my) {
-                self.config.repeat = match self.config.repeat.as_str() {
-                    "off" => "all".into(),
-                    "all" => "one".into(),
-                    _ => "off".into(),
-                };
-                let _ = self.config.save();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("shuffle") {
-            if rect.contains(mx, my) {
-                self.config.shuffle = !self.config.shuffle;
-                let _ = self.config.save();
-                return;
-            }
-        }
-        if let Some(rect) = self.layout.buttons.get("mute") {
-            if rect.contains(mx, my) {
-                if self.config.muted || self.config.volume <= 0.001 {
-                    self.config.muted = false;
-                    if self.config.volume <= 0.001 {
-                        self.config.volume = 1.0;
-                    }
-                } else {
-                    self.config.muted = true;
-                }
-                self.audio.set_volume(if self.config.muted {
-                    0.0
-                } else {
-                    self.config.volume
-                });
-                let _ = self.config.save();
-                return;
-            }
-        }
-        if self.layout.seek.contains(mx, my) {
-            self.seek_drag = true;
-            if let Some(track) = self.current() {
-                let duration = track
-                    .duration_s
-                    .unwrap_or_else(|| self.audio.shared.duration_s());
-                if duration > 0.0 {
-                    let ratio = ((mx - self.layout.seek.l) / self.layout.seek.w()).clamp(0.0, 1.0);
-                    let at = ratio as f64 * duration;
-                    let path = self.cache_path_for(&track);
-                    self.audio.seek(path, at);
-                }
-            }
-            return;
-        }
-        if self.layout.volume.contains(mx, my) {
-            self.volume_drag = true;
-            let ratio = ((mx - self.layout.volume.l) / self.layout.volume.w()).clamp(0.0, 1.0);
-            self.set_volume(ratio);
-            return;
-        }
-
-        // Rows.
-        for (id, rect) in &self.layout.rows {
-            if rect.contains(mx, my) {
-                let id = *id;
-                let same = self.current_track == Some(id);
-                if same && self.playing {
-                    self.toggle_play();
-                } else if same {
-                    self.playing = true;
-                    self.audio.resume();
-                } else {
-                    self.play_track(id, 0.0);
-                }
-                return;
-            }
-        }
     }
 
     fn click_update(&mut self) {
@@ -1487,10 +1652,7 @@ impl App {
         self.current_track = None;
         self.logged_in_email = None;
         self.api.apply(&self.config);
-        self.settings_open = false;
-        self.screen = Screen::Login;
-        self.login_error = None;
-        self.domain_input = self.config.domain.clone();
+        self.show_login();
     }
 
     fn run_update(&mut self) {
@@ -1523,15 +1685,17 @@ impl App {
         self.tracks.clear();
         self.sorted.clear();
         self.current_track = None;
+        self.playing = false;
+        self.audio.stop();
         self.scroll = 0.0;
         self.load_tracks();
     }
 
-    fn toggle_theme(&mut self) {
-        let next = theme::cycle(&self.config.theme);
-        self.config.theme = next.to_string();
+    fn set_theme(&mut self, theme: &str) {
+        self.config.theme = theme.to_string();
         let _ = self.config.save();
         self.apply_titlebar_theme();
+        self.invalidate();
     }
 
     /// Keep the native title bar in tone with the app theme.
@@ -1544,110 +1708,157 @@ impl App {
         if self.screen != Screen::Library || self.settings_open {
             return;
         }
-        let list_h = self.layout.list.h();
-        let content_h = self.sorted.len() as f32 * ROW_H;
-        let max_scroll = (content_h - list_h).max(0.0);
-        self.scroll = (self.scroll - lines * (ROW_H * 0.8)).clamp(0.0, max_scroll);
+        if matches!(self.hover_control, Some("volume" | "mute")) {
+            self.set_volume(self.config.volume + lines * 0.05);
+        } else {
+            self.scroll_to(self.scroll - lines * (ROW_H * 0.8));
+        }
         self.invalidate();
     }
 
-    fn on_char(&mut self, ch: Option<char>, _lparam: LPARAM) {
-        let Some(ch) = ch else { return };
-        if ch.is_control() {
+    fn scroll_to(&mut self, top: f32) {
+        let content_h = self.sorted.len() as f32 * ROW_H;
+        self.scroll = top.clamp(0.0, (content_h - self.layout.list.h()).max(0.0));
+    }
+
+    /// Move the selected row by *step* rows and keep it in view.
+    fn move_selection(&mut self, step: i32) {
+        let Some(last) = self.sorted.len().checked_sub(1) else {
             return;
-        }
-        if self.screen == Screen::Install && self.install_dir_focused {
-            self.install_cursor.insert_char(&mut self.install_dir, ch);
-            self.revalidate_install_path();
-            self.caret_blink = Some(std::time::Instant::now());
-            self.invalidate();
+        };
+        let at = self
+            .sorted
+            .iter()
+            .position(|&i| Some(self.tracks[i].id) == self.selected);
+        let index = match at {
+            Some(at) => (at as i32).saturating_add(step).clamp(0, last as i32) as usize,
+            None if step == i32::MAX => last,
+            None => 0,
+        };
+        self.selected = Some(self.tracks[self.sorted[index]].id);
+        let top = index as f32 * ROW_H;
+        let lowest = top + ROW_H - self.layout.list.h();
+        self.scroll_to(self.scroll.min(top).max(lowest));
+    }
+
+    fn on_char(&mut self, ch: Option<char>) {
+        let Some(ch) = ch.filter(|ch| !ch.is_control()) else {
             return;
-        }
-        if self.screen == Screen::Login {
-            if ch == '\u{8}' {
-                self.domain_input.pop();
-            } else {
-                self.domain_input.push(ch);
-            }
-            self.invalidate();
+        };
+        if let Some((text, cursor, _)) = self.focused_field() {
+            cursor.insert_char(text, ch);
+            self.field_changed();
+            self.show_caret();
         }
     }
 
-    fn on_key(&mut self, vk: u16) {
-        // Keyboard editing for the focused path field (cursor keys, selection,
-        // Ctrl+A/C/V, Backspace/Delete).
-        if self.screen == Screen::Install && self.install_dir_focused && self.edit_field_key(vk) {
-            self.invalidate();
-            return;
+    /// Handle a key press. *repeat* is true while the key is held down.
+    fn on_key(&mut self, vk: u16, repeat: bool) -> Option<DeferredAction> {
+        self.invalidate();
+        if self.edit_field_key(vk) {
+            return None;
         }
+        let library = self.screen == Screen::Library && !self.settings_open;
+        let focus = self
+            .focus
+            .filter(|id| self.layout.buttons.get(id).is_some() && !is_field(id));
+        // In the player a clicked button does not keep Space and Enter.
+        let button = focus.filter(|_| self.focus_visible || !library);
         match vk {
-            0x0D => {
-                if self.screen == Screen::Login {
-                    self.do_login();
-                } else if self.screen == Screen::Install
-                    && !self.install_dir_focused
-                    && self.install_path_check.is_ok()
-                {
-                    self.do_install();
+            // Tab.
+            0x09 => {
+                self.focus = self.layout.buttons.next(self.focus, key_down(0x10));
+                self.focus_visible = true;
+                if let Some((text, cursor, _)) = self.focused_field() {
+                    cursor.select_all(text);
+                    self.show_caret();
                 }
             }
+            // Enter: the focused button, else the main button of the screen.
+            0x0D if !repeat => {
+                let main = match self.screen {
+                    Screen::Install => "dialog_ok",
+                    Screen::Login => "login_submit",
+                    Screen::Library => "tracks",
+                };
+                let id = button.unwrap_or(main);
+                if self.layout.buttons.get(id).is_some() {
+                    return self.activate_control(id);
+                }
+            }
+            // Space.
+            0x20 if !repeat => match button {
+                Some(id) if id != "tracks" => return self.activate_control(id),
+                _ if library => self.toggle_play(),
+                _ => {}
+            },
+            // Escape.
             0x1B => {
                 if self.settings_open {
-                    self.settings_open = false;
-                } else if self.install_dir_focused {
-                    self.install_dir_focused = false;
+                    self.close_settings();
+                } else {
+                    self.focus = None;
                 }
             }
-            0x09 => {
-                if self.screen == Screen::Install {
-                    self.install_dir_focused = !self.install_dir_focused;
+            // Left, Right on a slider.
+            0x25 | 0x27 => {
+                let sign = if vk == 0x25 { -1.0 } else { 1.0 };
+                match focus {
+                    Some("seek") => self.seek_to(self.position() + sign * 5.0),
+                    Some("volume") => self.set_volume(self.config.volume + sign as f32 * 0.05),
+                    _ => {}
                 }
             }
-            0x20 if self.screen == Screen::Library && !self.settings_open => {
-                self.toggle_play();
+            // Page Up, Page Down, End, Home, Up, Down in the track list.
+            0x21..=0x24 | 0x26 | 0x28 if library => {
+                let page = (self.layout.list.h() / ROW_H).max(1.0) as i32;
+                self.focus = Some("tracks");
+                self.focus_visible = true;
+                self.move_selection(match vk {
+                    0x21 => -page,
+                    0x22 => page,
+                    0x23 => i32::MAX,
+                    0x24 => -i32::MAX,
+                    0x26 => -1,
+                    _ => 1,
+                });
             }
             _ => {}
         }
-        self.invalidate();
+        None
     }
 
-    /// Handle a key while the install path field is focused. Returns true when
-    /// the key was consumed.
+    /// Handle an editing key of the focused text field. Returns true when the
+    /// key was consumed.
     fn edit_field_key(&mut self, vk: u16) -> bool {
         let ctrl = key_down(0x11);
         let shift = key_down(0x10);
+        let Some((text, cursor, _)) = self.focused_field() else {
+            return false;
+        };
         let mut changed = false;
         match vk {
-            0x08 => changed = self.install_cursor.backspace(&mut self.install_dir, ctrl),
-            0x2E => changed = self.install_cursor.delete_forward(&mut self.install_dir),
-            0x25 => self.install_cursor.move_left(&self.install_dir, shift),
-            0x27 => self.install_cursor.move_right(&self.install_dir, shift),
-            0x24 => self.install_cursor.move_home(shift),
-            0x23 => self.install_cursor.move_end(&self.install_dir, shift),
-            _ if ctrl && vk == b'A' as u16 => self.install_cursor.select_all(&self.install_dir),
-            _ if ctrl && vk == b'C' as u16 => copy_selection(
-                &self.install_dir,
-                self.install_cursor.selection(&self.install_dir),
-            ),
-            _ if ctrl && vk == b'X' as u16 => {
-                copy_selection(
-                    &self.install_dir,
-                    self.install_cursor.selection(&self.install_dir),
-                );
-                changed = self.install_cursor.delete_selection(&mut self.install_dir);
-            }
-            _ if ctrl && vk == b'V' as u16 => {
-                if let Some(text) = read_clipboard_text() {
-                    self.install_cursor.insert_str(&mut self.install_dir, &text);
-                    changed = true;
-                }
+            0x08 => changed = cursor.backspace(text, ctrl),
+            0x2E => changed = cursor.delete_forward(text),
+            0x25 => cursor.move_left(text, shift, ctrl),
+            0x27 => cursor.move_right(text, shift, ctrl),
+            0x24 => cursor.move_home(shift),
+            0x23 => cursor.move_end(text, shift),
+            0x41 | 0x43 | 0x56 | 0x58 if ctrl => {
+                self.apply_field_command(match vk {
+                    0x41 => FieldCommand::SelectAll,
+                    0x43 => FieldCommand::Copy,
+                    0x56 => FieldCommand::Paste,
+                    _ => FieldCommand::Cut,
+                });
+                return true;
             }
             _ => return false,
         }
         if changed {
-            self.revalidate_install_path();
+            self.field_changed();
         }
-        self.caret_blink = Some(std::time::Instant::now());
+        self.show_caret();
         true
     }
 
@@ -1662,10 +1873,6 @@ impl App {
     }
 
     fn paint_frame(&mut self) {
-        if self.modal_open {
-            // A modal system dialog owns the screen: keep our frame as it is.
-            return;
-        }
         let (w, h) = win::client_size(self.hwnd);
         let scale = self.scale;
         if !self.paint.ensure_target(self.hwnd, w, h, 96.0 * scale) {
@@ -1679,16 +1886,156 @@ impl App {
             Screen::Login => self.draw_login(p, size),
             Screen::Library => self.draw_library(p, size),
         }
+        self.draw_focus_ring(p);
+        self.draw_tooltip(p, size);
         self.paint.end();
     }
 
-    /// State of one named control for the current hover/pressed flags.
+    /// State of one named control for the current hover/pressed flags. While a
+    /// control is held, only that one reacts to the pointer.
     fn control_state(&self, id: &'static str, enabled: bool) -> widgets::State {
+        let held = self.pressed_control;
+        let over = self.hover_control == Some(id);
         widgets::State::from_flags(
-            self.hover_control == Some(id),
-            self.pressed_control == Some(id),
+            over && held.is_none(),
+            held == Some(id) && (over || matches!(id, "seek" | "volume")),
             enabled,
         )
+    }
+
+    /// Draw a button and, when it is enabled, make it a control.
+    fn draw_button(
+        &mut self,
+        id: &'static str,
+        rect: Rect,
+        label: &str,
+        style: (Variant, f32),
+        enabled: bool,
+        p: Palette,
+    ) {
+        let state = self.control_state(id, enabled);
+        widgets::button(&self.paint, &p, rect, label, style.0, state, style.1);
+        if enabled {
+            self.layout.buttons.insert(id, rect);
+        }
+    }
+
+    fn draw_field(
+        &mut self,
+        id: &'static str,
+        rect: Rect,
+        placeholder: &str,
+        error: bool,
+        p: Palette,
+    ) {
+        let blink_on = self
+            .caret_blink
+            .is_none_or(|at| at.elapsed().as_millis() % 1060 < 620);
+        let (text, cursor) = if id == "install_dir" {
+            (&self.install_dir, &mut self.install_cursor)
+        } else {
+            (&self.domain_input, &mut self.domain_cursor)
+        };
+        self.layout.field_text = widgets::text_field(
+            &self.paint,
+            &p,
+            rect,
+            &widgets::FieldState {
+                text,
+                placeholder,
+                focused: self.focus == Some(id) && win::has_focus(self.hwnd),
+                hovered: self.hover_control == Some(id),
+                error,
+                blink_on,
+                font_size: FIELD_FONT,
+            },
+            cursor,
+        );
+        if !self.installing {
+            self.layout.buttons.insert(id, rect);
+        }
+    }
+
+    /// The ring around the control that takes the keyboard. A text field shows
+    /// the focus with its border and caret instead.
+    fn draw_focus_ring(&self, p: Palette) {
+        let Some(id) = self.focus.filter(|id| !is_field(id)) else {
+            return;
+        };
+        let Some(rect) = self.layout.buttons.get(id) else {
+            return;
+        };
+        if !self.focus_visible || !win::has_focus(self.hwnd) {
+            return;
+        }
+        if id == "tracks" {
+            let row = self.layout.rows.iter();
+            let row = row.clone().find(|(id, _)| Some(*id) == self.selected);
+            let ring = row.map_or(rect, |(_, row)| *row).inset(2.0, 2.0);
+            self.paint.push_clip(rect);
+            self.paint.stroke_round(ring, 6.0, p.accent, 2.0);
+            self.paint.pop_clip();
+            return;
+        }
+        let radius = if id == "play" { rect.h() / 2.0 } else { 8.0 };
+        self.paint
+            .stroke_round(rect.inset(-3.0, -3.0), radius + 3.0, p.accent, 2.0);
+    }
+
+    /// What an icon button does, for the tooltip.
+    fn tooltip(&self, id: &str) -> Option<&'static str> {
+        Some(match id {
+            "refresh" => "Обновить список",
+            "update" if !self.update_compact => return None,
+            "update" if self.update_available.is_some() => "Установить обновление",
+            "update" => "Проверить обновления",
+            "sort_number" => "Сортировать по номеру",
+            "sort_dir" if self.config.sort_dir == "asc" => "По возрастанию",
+            "sort_dir" => "По убыванию",
+            "theme" if theme::is_dark(&self.config.theme) => "Светлая тема",
+            "theme" => "Тёмная тема",
+            "settings" => "Настройки",
+            "settings_close" => "Закрыть (Esc)",
+            "prev" => "Предыдущий трек",
+            "play" if self.playing => "Пауза (пробел)",
+            "play" => "Воспроизвести (пробел)",
+            "next" => "Следующий трек",
+            "repeat" => match self.config.repeat.as_str() {
+                "all" => "Повтор: все треки",
+                "one" => "Повтор: один трек",
+                _ => "Повтор выключен",
+            },
+            "shuffle" if self.config.shuffle => "Случайный порядок включён",
+            "shuffle" => "Случайный порядок выключен",
+            "mute" if self.is_muted() => "Включить звук",
+            "mute" => "Выключить звук",
+            _ => return None,
+        })
+    }
+
+    fn draw_tooltip(&self, p: Palette, size: (f32, f32)) {
+        if self.pressed_control.is_some() || self.hover_since.elapsed().as_millis() < 600 {
+            return;
+        }
+        let Some((rect, text)) = self
+            .hover_control
+            .and_then(|id| Some((self.layout.buttons.get(id)?, self.tooltip(id)?)))
+        else {
+            return;
+        };
+        let weight = DWRITE_FONT_WEIGHT_NORMAL;
+        let w = self.paint.measure_text(text, 12.0, weight) + 20.0;
+        let l = ((rect.l + rect.r - w) / 2.0).clamp(8.0, (size.0 - w - 8.0).max(8.0));
+        // Under the control, or above it near the bottom of the window.
+        let t = if rect.b + 40.0 < size.1 {
+            rect.b + 8.0
+        } else {
+            rect.t - 36.0
+        };
+        let tip = Rect::new(l, t, l + w, t + 28.0);
+        self.paint.fill_round(tip, 6.0, p.panel);
+        self.paint.stroke_round(tip, 6.0, p.border, 1.0);
+        self.paint.text_center(text, tip, 12.0, weight, p.text);
     }
 
     fn draw_install(&mut self, p: Palette, size: (f32, f32)) {
@@ -1716,13 +2063,12 @@ impl App {
             p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.paint.text(
+        self.paint.text_wrap(
             "Установка только для текущего пользователя, без прав администратора",
-            Rect::new(card.l + 78.0, card.t + 48.0, card.r - 24.0, card.t + 70.0),
+            Rect::new(card.l + 78.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             p.muted,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
         );
 
         // Install path: label, editable field, browse button, inline error.
@@ -1735,7 +2081,7 @@ impl App {
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let browse_w = 92.0;
+        let browse_w = widgets::button_width(&self.paint, &["Обзор…"], 13.0, 92.0);
         let field_rect = Rect::new(
             card.l + 24.0,
             card.t + 114.0,
@@ -1756,38 +2102,21 @@ impl App {
                 | validate::PathCheck::NotWritable(_)
                 | validate::PathCheck::Empty
         );
-        let blink_on = self
-            .caret_blink
-            .map(|at| at.elapsed().as_millis() % 1060 < 620)
-            .unwrap_or(true);
-        let text_rect = widgets::text_field(
-            &self.paint,
-            &p,
+        self.draw_field(
+            "install_dir",
             field_rect,
-            &widgets::FieldState {
-                text: &self.install_dir,
-                placeholder: "C:\\Users\\Имя\\AppData\\Local\\Programs\\Soundmini Player",
-                focused: self.install_dir_focused,
-                error: path_error,
-                blink_on,
-                font_size: 13.0,
-            },
-            &mut self.install_cursor,
+            "C:\\Users\\Имя\\AppData\\Local\\Programs\\SoundminiPlayer",
+            path_error,
+            p,
         );
-        self.layout.buttons.insert("install_dir", field_rect);
-        self.layout.buttons.insert("install_dir_text", text_rect);
-
-        let browse_state = self.control_state("browse", !self.installing);
-        widgets::button(
-            &self.paint,
-            &p,
+        self.draw_button(
+            "browse",
             browse_rect,
             "Обзор…",
-            widgets::Variant::Default,
-            browse_state,
-            13.0,
+            (Variant::Default, 13.0),
+            !self.installing,
+            p,
         );
-        self.layout.buttons.insert("browse", browse_rect);
 
         // Inline validation message under the field, wrapped over two lines.
         let error_text = self
@@ -1831,49 +2160,32 @@ impl App {
             },
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.layout.buttons.insert("desktop_toggle", checkbox_rect);
-        self.paint.text(
+        if !self.installing {
+            self.layout.buttons.insert("desktop_toggle", checkbox_rect);
+        }
+        self.paint.text_wrap(
             "Ярлыки в меню «Пуск» и деинсталлятор создаются всегда.",
-            Rect::new(card.l + 24.0, card.t + 240.0, card.r - 24.0, card.t + 260.0),
+            Rect::new(card.l + 24.0, card.t + 242.0, card.r - 24.0, card.t + 274.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             p.muted,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
         );
 
         // Install button: disabled while installing or while the path is bad.
         let can_install = !self.installing && self.install_path_check.is_ok();
-        let ok_rect = Rect::new(card.r - 194.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
-        let ok_state = self.control_state("dialog_ok", can_install);
-        let ok_label = if self.installing {
-            "Установка…"
-        } else {
-            "Установить"
-        };
-        widgets::button(
-            &self.paint,
-            &p,
+        let ok_labels = ["Установить", "Установка…"];
+        let ok_w = widgets::button_width(&self.paint, &ok_labels, 14.0, 170.0);
+        let ok_r = card.r - 24.0;
+        let ok_rect = Rect::new(ok_r - ok_w, card.b - 60.0, ok_r, card.b - 20.0);
+        let ok_label = ok_labels[usize::from(self.installing)];
+        self.draw_button(
+            "dialog_ok",
             ok_rect,
             ok_label,
-            widgets::Variant::Accent,
-            ok_state,
-            14.0,
+            (Variant::Accent, 14.0),
+            can_install,
+            p,
         );
-        if can_install {
-            self.layout.buttons.insert("dialog_ok", ok_rect);
-        }
-        if self.installing {
-            let bar = Rect::new(card.l + 24.0, card.b - 54.0, card.r - 214.0, card.b - 46.0);
-            self.paint.fill_round(bar, 4.0, p.track);
-            let t = (std::time::Instant::now().elapsed().as_secs_f32() * 0.8).fract();
-            let fill = Rect::new(
-                bar.l + (bar.w() - 80.0) * t,
-                bar.t,
-                bar.l + (bar.w() - 80.0) * t + 80.0,
-                bar.b,
-            );
-            self.paint.fill_round(fill, 4.0, p.accent);
-        }
     }
 
     fn draw_login(&mut self, p: Palette, size: (f32, f32)) {
@@ -1901,13 +2213,12 @@ impl App {
             p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.paint.text(
+        self.paint.text_wrap(
             "Войдите через браузер, чтобы получить доступ к библиотеке",
-            Rect::new(card.l + 76.0, card.t + 48.0, card.r - 24.0, card.t + 70.0),
+            Rect::new(card.l + 76.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
             p.muted,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         let label = Rect::new(card.l + 24.0, card.t + 96.0, card.r - 24.0, card.t + 116.0);
         self.paint.text(
@@ -1919,33 +2230,14 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         let field = Rect::new(card.l + 24.0, card.t + 120.0, card.r - 24.0, card.t + 158.0);
-        self.paint.fill_round(field, 8.0, p.panel2);
-        self.paint.stroke_round(field, 8.0, p.accent, 1.0);
-        self.paint.text(
-            if self.domain_input.is_empty() {
-                "sound.example.com"
-            } else {
-                &self.domain_input
-            },
-            field.inset(12.0, 0.0),
-            14.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            if self.domain_input.is_empty() {
-                p.muted
-            } else {
-                p.text
-            },
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        self.layout.buttons.insert("domain_field", field);
+        self.draw_field("domain_field", field, "sound.example.com", false, p);
         if let Some(err) = self.login_error.clone() {
-            self.paint.text(
+            self.paint.text_wrap(
                 &err,
-                Rect::new(card.l + 24.0, card.t + 166.0, card.r - 24.0, card.t + 186.0),
+                Rect::new(card.l + 24.0, card.t + 166.0, card.r - 24.0, card.b - 66.0),
                 12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 p.danger,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
             );
         } else if self.login_pending {
             self.paint.text(
@@ -1958,15 +2250,21 @@ impl App {
             );
         }
         let ok = Rect::new(card.l + 24.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
-        self.paint.fill_round(ok, 8.0, p.accent);
-        self.paint.text_center(
-            "Войти через браузер",
+        // The browser window may be closed without a login, so the button stays
+        // enabled while the app waits.
+        let label = if self.login_pending {
+            "Открыть браузер ещё раз"
+        } else {
+            "Войти через браузер"
+        };
+        self.draw_button(
+            "login_submit",
             ok,
-            14.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            Color::hex(0xffffff),
+            label,
+            (Variant::Accent, 14.0),
+            !self.domain_input.trim().is_empty(),
+            p,
         );
-        self.layout.buttons.insert("login_submit", ok);
     }
 
     fn draw_library(&mut self, p: Palette, size: (f32, f32)) {
@@ -1986,132 +2284,130 @@ impl App {
             p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let mut x = 210.0;
-        // Playlist picker.
         let current_name = self
             .playlists
             .iter()
             .find(|pl| pl.id == self.playlist_id)
             .map(|pl| format!("{} ({})", pl.name, pl.track_count))
             .unwrap_or_else(|| "Плейлист".to_string());
-        let picker = Rect::new(x, 9.0, x + 200.0, TOPBAR_H - 9.0);
-        self.paint.fill_round(picker, 8.0, p.panel2);
-        self.paint.stroke_round(picker, 8.0, p.border, 1.0);
-        self.paint.text(
-            &current_name,
-            picker.inset(10.0, 0.0),
-            12.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-        self.layout.buttons.insert("playlist", picker);
-        x = picker.r + 8.0;
-        // Refresh.
-        let refresh = Rect::new(x, 9.0, x + 34.0, TOPBAR_H - 9.0);
-        self.draw_icon_button("refresh", refresh, "⟳", p, false);
-        self.layout.buttons.insert("refresh", refresh);
-        x = refresh.r + 8.0;
-        // Sort buttons.
-        for (label, key) in [
+        let bar_button = |l: f32, w: f32| Rect::new(l, 9.0, l + w, TOPBAR_H - 9.0);
+        let sorts = [
             ("#", "sort_number"),
             ("Название", "sort_title"),
             ("Исполнитель", "sort_artist"),
-        ] {
-            let active = rect_str(key) == self.config.sort;
-            let width = 34.0 + label.len() as f32 * 7.4;
-            let rect = Rect::new(x, 11.0, x + width, TOPBAR_H - 11.0);
-            self.paint
-                .fill_round(rect, 7.0, if active { p.accent_soft } else { p.panel2 });
-            self.paint.text_center(
-                label,
-                rect,
-                12.0,
-                if active {
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD
-                } else {
-                    DWRITE_FONT_WEIGHT_NORMAL
-                },
-                if active { p.accent } else { p.text },
-            );
-            self.layout.buttons.insert(key, rect);
+        ];
+        // Right side: badge, update, theme, settings.
+        let mut update_label = match (&self.update_available, self.update_state) {
+            (_, UpdateState::Checking) => "Проверка…".to_string(),
+            (_, UpdateState::Downloading) => "Обновление…".to_string(),
+            (Some(release), _) => format!("Обновить до {}", release.version),
+            _ => "Проверить обновления".to_string(),
+        };
+        let idle = self.update_state == UpdateState::Idle;
+        let variant = if idle && self.update_available.is_some() {
+            Variant::Accent
+        } else {
+            Variant::Default
+        };
+        let settings = bar_button(w - 12.0 - 34.0, 34.0);
+        let theme_btn = bar_button(settings.l - 8.0 - 34.0, 34.0);
+        // Labels keep their full width. When the window is too narrow for them,
+        // first the playlist shrinks, then the update button becomes an icon.
+        let picker_l = 186.0;
+        let sorts_w: f32 = sorts.iter().map(|s| self.label_width(s.0) + 4.0).sum();
+        let fixed = 8.0 + 34.0 + 8.0 + sorts_w + 34.0 + 8.0;
+        let room = theme_btn.l - 8.0 - picker_l - fixed;
+        let mut update_w = self.label_width(&update_label);
+        self.update_compact = room - update_w < 120.0;
+        if self.update_compact {
+            update_label = icon::DOWNLOAD.to_string();
+            update_w = 34.0;
+        }
+        let picker_w = (room - update_w).clamp(120.0, 200.0);
+        let update_btn = bar_button(theme_btn.l - 8.0 - update_w, update_w);
+        let picker = bar_button(picker_l, picker_w);
+        let can_pick = !self.playlists.is_empty();
+        self.draw_button(
+            "playlist",
+            picker,
+            "",
+            (Variant::Default, 12.5),
+            can_pick,
+            p,
+        );
+        let color = if can_pick {
+            p.text
+        } else {
+            p.muted.with_alpha(0.5)
+        };
+        self.paint.text(
+            &current_name,
+            Rect::new(picker.l + 10.0, picker.t, picker.r - 30.0, picker.b),
+            12.5,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            color,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        let chevron = Rect::new(picker.r - 28.0, picker.t, picker.r - 6.0, picker.b);
+        self.paint.icon(icon::CHEVRON_DOWN, chevron, 10.0, color);
+        let mut x = picker.r + 8.0;
+        let refresh = bar_button(x, 34.0);
+        let icon_style = (Variant::Default, 14.0);
+        self.draw_button(
+            "refresh",
+            refresh,
+            icon::REFRESH,
+            icon_style,
+            !self.loading,
+            p,
+        );
+        x = refresh.r + 8.0;
+        // Sort buttons.
+        for (label, key) in sorts {
+            let variant = if rect_str(key) == self.config.sort {
+                Variant::Selected
+            } else {
+                Variant::Default
+            };
+            let rect = bar_button(x, self.label_width(label));
+            self.draw_button(key, rect, label, (variant, 12.0), true, p);
             x = rect.r + 4.0;
         }
-        let dir = Rect::new(x, 11.0, x + 30.0, TOPBAR_H - 11.0);
-        self.paint.fill_round(dir, 7.0, p.panel2);
-        self.paint.text_center(
-            if self.config.sort_dir == "asc" {
-                "↑"
-            } else {
-                "↓"
-            },
-            dir,
-            13.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
-        );
-        self.layout.buttons.insert("sort_dir", dir);
-
-        // Right side: badge, update, theme, settings.
-        let mut rx = w - 12.0;
-        let settings = Rect::new(rx - 34.0, 9.0, rx, TOPBAR_H - 9.0);
-        self.draw_icon_button("settings", settings, "⚙", p, self.settings_open);
-        self.layout.buttons.insert("settings", settings);
-        rx = settings.l - 8.0;
-        let sun_moon = if theme::is_dark(&self.config.theme) {
-            "☀"
+        let dir = bar_button(x, 34.0);
+        let arrow = if self.config.sort_dir == "asc" {
+            icon::UP
         } else {
-            "☾"
+            icon::DOWN
         };
-        let theme_btn = Rect::new(rx - 34.0, 9.0, rx, TOPBAR_H - 9.0);
-        self.draw_icon_button("theme", theme_btn, sun_moon, p, false);
-        self.layout.buttons.insert("theme", theme_btn);
-        rx = theme_btn.l - 8.0;
-        // Update button.
-        match (&self.update_available, self.update_state) {
-            (_, UpdateState::Checking) => {
-                let rect = Rect::new(rx - 110.0, 9.0, rx, TOPBAR_H - 9.0);
-                self.draw_button_disabled(rect, "Проверка…", p);
-                rx = rect.l - 8.0;
-            }
-            (_, UpdateState::Downloading) => {
-                let rect = Rect::new(rx - 130.0, 9.0, rx, TOPBAR_H - 9.0);
-                self.draw_button_disabled(rect, "Обновление…", p);
-                rx = rect.l - 8.0;
-            }
-            (Some(release), _) => {
-                let label = format!("Обновить до {}", release.version);
-                let rect = Rect::new(rx - 160.0, 9.0, rx, TOPBAR_H - 9.0);
-                self.paint.fill_round(rect, 8.0, p.accent);
-                self.paint.text_center(
-                    &label,
-                    rect,
-                    12.0,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    Color::hex(0xffffff),
-                );
-                self.layout.buttons.insert("update", rect);
-                rx = rect.l - 8.0;
-            }
-            _ => {
-                let rect = Rect::new(rx - 110.0, 9.0, rx, TOPBAR_H - 9.0);
-                self.draw_icon_button("update", rect, "Проверить обновления", p, false);
-                self.layout.buttons.insert("update", rect);
-                rx = rect.l - 8.0;
-            }
-        }
-        // Build badge: own version and commit, links to the repo.
-        let repo_url = format!("https://github.com/{}", update::repo());
+        self.draw_button("sort_dir", dir, arrow, (Variant::Default, 12.0), true, p);
+
+        self.draw_button(
+            "update",
+            update_btn,
+            &update_label,
+            (variant, 12.0),
+            idle,
+            p,
+        );
+        let sun_moon = if theme::is_dark(&self.config.theme) {
+            icon::SUN
+        } else {
+            icon::MOON
+        };
+        self.draw_button("theme", theme_btn, sun_moon, icon_style, true, p);
+        self.draw_button("settings", settings, icon::SETTINGS, icon_style, true, p);
+        // Build badge: own version and commit, when there is room for it.
         let short_commit: String = self.version.1.chars().take(7).collect();
         let badge = format!("v{} · {}", self.version.0, short_commit);
-        let badge_rect = Rect::new(rx - 150.0, 0.0, rx, TOPBAR_H);
-        self.paint
-            .text_right(&badge, badge_rect, 11.5, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
-        let _ = repo_url;
+        let badge_rect = Rect::new(update_btn.l - 158.0, 0.0, update_btn.l - 8.0, TOPBAR_H);
+        if badge_rect.l > dir.r {
+            self.paint
+                .text_right(&badge, badge_rect, 11.5, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
+        }
 
         // Sync banner: show when the active playlist syncs.
         let player_top = h - PLAYER_H;
-        let list_top = HEAD_H;
+        let list_top = TOPBAR_H + HEAD_H;
         let list_bottom = player_top - 0.0;
         self.layout.head = Rect::new(0.0, TOPBAR_H, w, TOPBAR_H + HEAD_H);
         self.paint
@@ -2132,40 +2428,58 @@ impl App {
         self.layout.player = Rect::new(0.0, player_top, w, h);
         self.draw_player(p, w, player_top);
         if self.settings_open {
+            // The panel is modal: the controls under it do not react.
+            self.layout.buttons.clear();
             self.draw_settings(p, w, h);
         }
         self.draw_toasts(p, w, h);
         let _ = size;
     }
 
+    /// Width of a top bar button with a text label.
+    fn label_width(&self, label: &str) -> f32 {
+        let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+        self.paint.measure_text(label, 12.0, weight) + 24.0
+    }
+
     fn column_x(&self, w: f32) -> Columns {
         // Mirror the PWA grid: number, cover/title+artist, album, year,
         // format, bitrate, sample, time, then the action column.
-        let left = 12.0;
-        let number_w = 40.0;
-        let title_x = left + number_w;
+        let title_l = 52.0;
+        let gap = 14.0;
+        // A column fits its values (*min*) and its translated header.
+        let column = |right: f32, label: &str, min: f32| {
+            let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+            right - min.max(self.paint.measure_text(label, 11.5, weight) + 2.0)
+        };
         let time_r = w - 44.0;
-        let sample_r = time_r - 58.0;
-        let bitrate_r = sample_r - 62.0;
-        let format_r = bitrate_r - 74.0;
-        let year_r = format_r - 56.0;
-        let album_r = year_r - 70.0;
+        let time_l = column(time_r, HEADERS[6], 44.0);
+        let sample_r = time_l - gap;
+        let sample_l = column(sample_r, HEADERS[5], 60.0);
+        let bitrate_r = sample_l - gap;
+        let bitrate_l = column(bitrate_r, HEADERS[4], 62.0);
+        let format_r = bitrate_l - gap;
+        let format_l = column(format_r, HEADERS[3], 44.0);
+        let year_r = format_l - gap;
+        let year_l = column(year_r, HEADERS[2], 34.0);
+        let album_r = year_l - gap;
+        let album_l = album_r - ((album_r - title_l) * 0.35).min(320.0);
         Columns {
-            left,
-            number_r: left + number_w,
-            title_l: title_x,
-            title_r: album_r - 10.0,
-            album_l: album_r - 60.0,
+            left: 12.0,
+            number_r: title_l - 12.0,
+            title_l,
+            title_r: album_l - gap,
+            album_l,
             album_r,
-            year_l: year_r - 46.0,
+            year_l,
             year_r,
-            format_l: format_r - 60.0,
+            format_l,
             format_r,
-            bitrate_l: bitrate_r - 60.0,
+            bitrate_l,
             bitrate_r,
-            sample_l: sample_r - 70.0,
+            sample_l,
             sample_r,
-            time_l: time_r - 48.0,
+            time_l,
             time_r,
         }
     }
@@ -2175,7 +2489,7 @@ impl App {
         let rect = |l: f32, r: f32| Rect::new(l, y, r, y + HEAD_H);
         let style = (11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.muted);
         self.paint.text(
-            "Название",
+            HEADERS[0],
             rect(c.title_l, c.title_r),
             style.0,
             style.1,
@@ -2183,7 +2497,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            "Альбом",
+            HEADERS[1],
             rect(c.album_l, c.album_r),
             style.0,
             style.1,
@@ -2191,7 +2505,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            "Год",
+            HEADERS[2],
             rect(c.year_l, c.year_r),
             style.0,
             style.1,
@@ -2199,7 +2513,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            "Формат",
+            HEADERS[3],
             rect(c.format_l, c.format_r),
             style.0,
             style.1,
@@ -2207,7 +2521,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            "Битрейт",
+            HEADERS[4],
             rect(c.bitrate_l, c.bitrate_r),
             style.0,
             style.1,
@@ -2215,20 +2529,41 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            "Частота",
+            HEADERS[5],
             rect(c.sample_l, c.sample_r),
             style.0,
             style.1,
             style.2,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.paint
-            .text_right("Время", rect(c.time_l, c.time_r), style.0, style.1, style.2);
+        self.paint.text_right(
+            HEADERS[6],
+            rect(c.time_l, c.time_r),
+            style.0,
+            style.1,
+            style.2,
+        );
     }
 
     fn draw_rows(&mut self, p: Palette, c: Columns) {
         if self.tracks.is_empty() {
-            if self.loaded {
+            if let Some(error) = self.error.as_ref().filter(|_| !self.loading) {
+                let list = self.layout.list;
+                self.paint.text_center(
+                    "Не удалось загрузить библиотеку",
+                    Rect::new(0.0, list.t + 40.0, list.r, list.t + 80.0),
+                    18.0,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    p.text,
+                );
+                self.paint.text_center(
+                    error,
+                    Rect::new(20.0, list.t + 82.0, list.r - 20.0, list.t + 110.0),
+                    13.0,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    p.danger,
+                );
+            } else if self.loaded {
                 self.paint.text_center(
                     "Библиотека пуста",
                     Rect::new(
@@ -2269,6 +2604,7 @@ impl App {
             }
             return;
         }
+        self.layout.buttons.insert("tracks", self.layout.list);
         self.paint.push_clip(self.layout.list);
         let list_top = self.layout.list.t;
         let list_bottom = self.layout.list.b;
@@ -2282,10 +2618,14 @@ impl App {
             }
             let row = Rect::new(0.0, top, self.layout.list.r, top + ROW_H);
             let is_current = self.current_track == Some(track.id);
+            let over = self.hover == Some(track.id);
+            if self.pressed_row == Some(track.id) && over {
+                self.paint.fill_rect(row, p.border);
+            } else if over && self.pressed_control.is_none() {
+                self.paint.fill_rect(row, p.border_soft);
+            }
             if is_current {
                 self.paint.fill_rect(row, p.accent_soft);
-            } else if self.hover == Some(track.id) {
-                self.paint.fill_rect(row, p.panel2);
             }
             self.paint
                 .line(0.0, row.b, row.r, row.b, p.border_soft, 1.0);
@@ -2426,50 +2766,46 @@ impl App {
         // Controls.
         let controls_center = w / 2.0;
         let cy = top + 30.0;
-        let sizes = [
-            ("prev", "⏮"),
-            ("play", if self.playing { "⏸" } else { "▶" }),
-            ("next", "⏭"),
-            ("repeat", "⟳"),
-            ("shuffle", "⇄"),
-        ];
-        let mut cx = controls_center - sizes.len() as f32 * 18.0;
-        for (key, icon) in sizes {
-            let r = 16.0;
-            let rect = Rect::new(cx - r, cy - r, cx + r, cy + r);
-            let active = match key {
-                "repeat" => self.config.repeat != "off",
-                "shuffle" => self.config.shuffle,
-                _ => false,
-            };
-            if key == "play" {
-                self.paint
-                    .fill_round(rect.inset(-2.0, -2.0), 20.0, p.accent);
-                self.paint.text_center(
-                    icon,
-                    rect,
-                    15.0,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    Color::hex(0xffffff),
-                );
+        let any = !self.sorted.is_empty();
+        let toggle = |on: bool| {
+            if on {
+                Variant::GhostSelected
             } else {
-                self.paint.text_center(
-                    icon,
-                    rect,
-                    15.0,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    if active { p.accent } else { p.text },
-                );
+                Variant::Ghost
             }
-            self.layout.buttons.insert(key, rect);
-            cx += 36.0;
+        };
+        let play = if self.playing {
+            icon::PAUSE
+        } else {
+            icon::PLAY
+        };
+        let repeat = if self.config.repeat == "one" {
+            icon::REPEAT_ONE
+        } else {
+            icon::REPEAT_ALL
+        };
+        let repeat_on = toggle(self.config.repeat != "off");
+        let shuffle_on = toggle(self.config.shuffle);
+        let controls = [
+            ("shuffle", icon::SHUFFLE, shuffle_on, true),
+            ("prev", icon::PREVIOUS, Variant::Ghost, any),
+            ("play", play, Variant::AccentRound, any),
+            ("next", icon::NEXT, Variant::Ghost, any),
+            ("repeat", repeat, repeat_on, true),
+        ];
+        let mut cx = controls_center - 2.0 * 44.0;
+        for (key, glyph, variant, enabled) in controls {
+            let r = if key == "play" { 18.0 } else { 16.0 };
+            let rect = Rect::new(cx - r, cy - r, cx + r, cy + r);
+            self.draw_button(key, rect, glyph, (variant, 15.0), enabled, p);
+            cx += 44.0;
         }
         // Seek bar.
-        let duration = self
-            .current()
-            .and_then(|t| t.duration_s)
-            .unwrap_or_else(|| self.audio.shared.duration_s());
-        let position = self.audio.shared.position_s();
+        let duration = self.duration();
+        let position = match self.seek_drag {
+            Some(ratio) => ratio as f64 * duration,
+            None => self.position(),
+        };
         let seek = Rect::new(
             controls_center - 180.0,
             top + 52.0,
@@ -2492,57 +2828,36 @@ impl App {
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        self.paint.fill_round(
-            Rect::new(seek.l, seek.t + 8.0, seek.r, seek.t + 12.0),
-            2.0,
-            p.track,
-        );
         let ratio = if duration > 0.0 {
             (position / duration).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
-        let fill = Rect::new(
-            seek.l,
-            seek.t + 8.0,
-            seek.l + seek.w() * ratio,
-            seek.t + 12.0,
-        );
-        self.paint.fill_round(fill, 2.0, p.accent);
-        self.paint
-            .circle(seek.l + seek.w() * ratio, seek.t + 10.0, 6.0, p.accent);
+        let can_seek = self.current_track.is_some() && duration > 0.0;
+        let state = self.control_state("seek", can_seek);
+        widgets::slider(&self.paint, &p, seek, ratio, state);
+        if can_seek {
+            self.layout.buttons.insert("seek", seek);
+        }
         // Volume.
         let vol_r = w - 24.0;
-        let mute = Rect::new(vol_r - 34.0, top + 20.0, vol_r, top + 54.0);
-        self.paint.text_center(
-            if self.config.muted || self.config.volume <= 0.001 {
-                "🔇"
-            } else {
-                "🔊"
-            },
-            mute,
-            15.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
-        );
-        self.layout.buttons.insert("mute", mute);
-        let volume = Rect::new(mute.l - 100.0, top + 30.0, mute.l - 10.0, top + 44.0);
+        let mute = Rect::new(vol_r - 34.0, top + 25.0, vol_r, top + 59.0);
+        let volume = Rect::new(mute.l - 110.0, top + 33.0, mute.l - 12.0, top + 51.0);
         self.layout.volume = volume;
-        self.paint.fill_round(
-            Rect::new(volume.l, volume.t + 5.0, volume.r, volume.t + 9.0),
-            2.0,
-            p.track,
-        );
-        self.paint.fill_round(
-            Rect::new(
-                volume.l,
-                volume.t + 5.0,
-                volume.l + volume.w() * self.config.volume,
-                volume.t + 9.0,
-            ),
-            2.0,
-            p.accent,
-        );
+        let level = if self.config.muted {
+            0.0
+        } else {
+            self.config.volume
+        };
+        let state = self.control_state("volume", true);
+        widgets::slider(&self.paint, &p, volume, level, state);
+        self.layout.buttons.insert("volume", volume);
+        let speaker = if self.is_muted() {
+            icon::MUTE
+        } else {
+            icon::VOLUME
+        };
+        self.draw_button("mute", mute, speaker, (Variant::Ghost, 15.0), true, p);
         let _ = &bar;
     }
 
@@ -2580,38 +2895,58 @@ impl App {
             panel.r - 16.0,
             panel.t + 44.0,
         );
-        self.paint
-            .text_center("✕", close, 15.0, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
-        self.layout.buttons.insert("settings_close", close);
+        self.draw_button(
+            "settings_close",
+            close,
+            icon::CLOSE,
+            (Variant::Ghost, 13.0),
+            true,
+            p,
+        );
 
         let mut y = panel.t + 56.0;
-        // Theme row: cycles like the corner button, "system" available here.
-        let theme_label = match self.config.theme.as_str() {
-            "light" => "Тема: светлая",
-            "dark" => "Тема: тёмная",
-            _ => "Тема: системная",
-        };
-        let theme_row = Rect::new(panel.l + 20.0, y, panel.r - 20.0, y + 34.0);
-        self.draw_setting_row(theme_row, theme_label, p);
-        self.layout.buttons.insert("theme_cycle", theme_row);
-        y += 42.0;
-        // Cache.
+        let theme_label = THEMES
+            .iter()
+            .find(|(value, _)| *value == self.config.theme)
+            .map_or(THEMES[0].1, |(_, label)| label);
         let usage = paths::cache_dir()
             .map(|d| crate::api::cache_usage(&d))
             .unwrap_or(0);
-        let cache_row = Rect::new(panel.l + 20.0, y, panel.r - 20.0, y + 34.0);
-        self.draw_setting_row(
-            cache_row,
-            &format!("Кэш музыки: {}", format_bytes(usage)),
-            p,
-        );
-        self.layout.buttons.insert("clear_cache", cache_row);
-        y += 42.0;
-        // Domain.
-        let domain_row = Rect::new(panel.l + 20.0, y, panel.r - 20.0, y + 34.0);
-        self.draw_setting_row(domain_row, &format!("Домен: {}", self.config.domain), p);
-        self.layout.buttons.insert("domain_edit", domain_row);
-        y += 42.0;
+        let rows = [
+            (
+                "theme_menu",
+                format!("Тема: {theme_label}"),
+                "Выбрать",
+                true,
+            ),
+            (
+                "clear_cache",
+                format!("Кэш музыки: {}", format_bytes(usage)),
+                "Очистить",
+                usage > 0,
+            ),
+            (
+                "domain_edit",
+                format!("Домен: {}", self.config.domain),
+                "Изменить",
+                true,
+            ),
+        ];
+        let actions = [rows[0].2, rows[1].2, rows[2].2];
+        let action_w = widgets::button_width(&self.paint, &actions, 12.5, 100.0);
+        for (id, label, action, enabled) in rows {
+            let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
+            self.paint.text(
+                &label,
+                Rect::new(panel.l + 20.0, y, button.l - 12.0, y + 34.0),
+                13.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                p.text,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            self.draw_button(id, button, action, (Variant::Default, 12.5), enabled, p);
+            y += 42.0;
+        }
         // Login status.
         let status = match &self.logged_in_email {
             Some(email) if !email.is_empty() => format!("Вошёл как {email}"),
@@ -2630,16 +2965,14 @@ impl App {
         );
         y += 32.0;
         let logout = Rect::new(panel.l + 20.0, y, panel.r - 20.0, y + 34.0);
-        self.paint.fill_round(logout, 8.0, p.panel2);
-        self.paint.stroke_round(logout, 8.0, p.border, 1.0);
-        self.paint.text_center(
-            "Выйти",
+        self.draw_button(
+            "logout",
             logout,
-            13.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            p.danger,
+            "Выйти",
+            (Variant::Danger, 13.0),
+            self.config.token.is_some(),
+            p,
         );
-        self.layout.buttons.insert("logout", logout);
         y += 48.0;
         self.paint.text(
             &format!("Soundmini Player v{} ({})", self.version.0, self.version.1),
@@ -2657,75 +2990,22 @@ impl App {
         let _ = y;
     }
 
-    fn draw_setting_row(&self, rect: Rect, label: &str, p: Palette) {
-        self.paint.fill_round(rect, 8.0, p.panel2);
-        self.paint.stroke_round(rect, 8.0, p.border_soft, 1.0);
-        self.paint.text(
-            label,
-            rect.inset(12.0, 0.0),
-            13.0,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.text,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-        );
-    }
-
     fn draw_toasts(&mut self, p: Palette, w: f32, h: f32) {
         self.toasts.retain(|(_, at)| at.elapsed().as_secs() < 4);
         let mut y = h - PLAYER_H - 12.0;
         for (text, _) in self.toasts.iter().rev() {
-            let rect = Rect::new(w - 320.0, y - 36.0, w - 16.0, y);
+            let weight = DWRITE_FONT_WEIGHT_NORMAL;
+            // One line when it fits, else wrapped.
+            let text_w = self.paint.measure_text(text, 12.5, weight).ceil() + 1.0;
+            let text_w = text_w.clamp(180.0, 380.0);
+            let text_h = self.paint.wrapped_height(text, text_w, 12.5).ceil();
+            let rect = Rect::new(w - 16.0 - text_w - 24.0, y - text_h - 20.0, w - 16.0, y);
             self.paint.fill_round(rect, 8.0, p.panel);
             self.paint.stroke_round(rect, 8.0, p.border, 1.0);
-            self.paint.text(
-                text,
-                rect.inset(12.0, 0.0),
-                12.5,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                p.text,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-            );
-            y -= 44.0;
-        }
-    }
-
-    fn draw_icon_button(
-        &mut self,
-        id: &'static str,
-        rect: Rect,
-        label: &str,
-        p: Palette,
-        active: bool,
-    ) {
-        let state = self.control_state(id, true);
-        let fill = match state {
-            widgets::State::Hover => p.border_soft,
-            widgets::State::Pressed => p.track,
-            _ => {
-                if active {
-                    p.accent_soft
-                } else {
-                    p.panel2
-                }
-            }
-        };
-        self.paint.fill_round(rect, 8.0, fill);
-        self.paint
-            .stroke_round(rect, 8.0, if active { p.accent } else { p.border }, 1.0);
-        let color = if active { p.accent } else { p.text };
-        if label.chars().count() <= 2 {
             self.paint
-                .text_center(label, rect, 15.0, DWRITE_FONT_WEIGHT_NORMAL, color);
-        } else {
-            self.paint
-                .text_center(label, rect, 11.5, DWRITE_FONT_WEIGHT_NORMAL, color);
+                .text_wrap(text, rect.inset(12.0, 10.0), 12.5, weight, p.text);
+            y = rect.t - 8.0;
         }
-    }
-
-    fn draw_button_disabled(&self, rect: Rect, label: &str, p: Palette) {
-        self.paint.fill_round(rect, 8.0, p.track);
-        self.paint
-            .text_center(label, rect, 12.0, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
     }
 
     fn draw_clef(&mut self, rect: Rect, _p: Palette) {
@@ -2829,25 +3109,6 @@ fn brand_icon() -> Option<CoverImage> {
         *icon.borrow_mut() = Some(image.clone());
         Some(image)
     })
-}
-
-/// Start *exe* one second after this process exits (cmd without a window).
-/// Used to hand over to the installed copy without tripping the single
-/// instance mutex of the installer process.
-fn spawn_after_exit(exe: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let script = format!(
-        "ping -n 2 127.0.0.1 >nul & start \"\" \"{}\"",
-        exe.to_string_lossy()
-    );
-    // raw_arg: the script contains quotes, and cmd.exe reads the command line
-    // verbatim (the CRT escaping of a normal arg would break it).
-    let _ = std::process::Command::new("cmd")
-        .raw_arg("/C")
-        .raw_arg(&script)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
 }
 
 /// Is the key (virtual-key code) held down right now?
@@ -2978,9 +3239,6 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
         }
         return 0;
     };
-    let exe = install.exe.clone();
-    let dir = install.dir.clone();
-
     // A confirm dialog in the app's own theme (no system MessageBox).
     let remove_settings = if yes {
         true
@@ -3009,60 +3267,17 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
         remove
     };
 
+    win::close_running();
     install::remove_registry();
-    let _ = std::fs::remove_file(install::marker_path(&dir));
     if remove_settings {
-        if let Ok(app) = paths::appdata() {
-            let _ = std::fs::remove_dir_all(&app);
-        }
-        if let Ok(cache) = paths::cache_dir() {
-            let _ = std::fs::remove_dir_all(&cache);
+        for dir in [paths::appdata(), paths::local_appdata()] {
+            let _ = dir.map(std::fs::remove_dir_all);
         }
     }
-    // The running exe cannot delete itself: ask cmd.exe after exit.
-    let current = paths::exe_path().unwrap_or_default();
-    if paths::plain_path(&current) != paths::plain_path(&exe) {
-        let _ = std::fs::remove_file(&exe);
-    } else {
-        let exe_s = exe.to_string_lossy().to_string();
-        let _ = std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "ping",
-                "-n",
-                "2",
-                "127.0.0.1",
-                ">nul",
-                "&",
-                "del",
-                "/f",
-                "/q",
-                &exe_s,
-            ])
-            .spawn();
-        // And the install folder itself once the exe is gone.
-        let dir_s = dir.to_string_lossy().to_string();
-        let _ = std::process::Command::new("cmd")
-            .args([
-                "/C",
-                "ping",
-                "-n",
-                "4",
-                "127.0.0.1",
-                ">nul",
-                "&",
-                "rmdir",
-                "/q",
-                &dir_s,
-            ])
-            .spawn();
+    match install::remove_files_after_exit(&install) {
+        Ok(()) => 0,
+        Err(_) => 1,
     }
-    if !quiet {
-        // A short notice so the user knows the uninstall finished; the app has
-        // closed and the cmd helper takes a moment to remove the exe.
-        // (GUI subsystem: a console print would be invisible.)
-    }
-    0
 }
 
 #[derive(Clone, Copy)]
@@ -3083,4 +3298,23 @@ struct Columns {
     sample_r: f32,
     time_l: f32,
     time_r: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_order_wraps_and_the_topmost_control_gets_the_pointer() {
+        let mut controls = Controls::default();
+        assert_eq!(controls.next(None, false), None);
+        controls.insert("list", Rect::new(0.0, 0.0, 100.0, 100.0));
+        controls.insert("button", Rect::new(10.0, 10.0, 20.0, 20.0));
+        assert_eq!(controls.at(15.0, 15.0), Some("button"));
+        assert_eq!(controls.at(50.0, 50.0), Some("list"));
+        assert_eq!(controls.next(Some("button"), false), Some("list"));
+        assert_eq!(controls.next(Some("list"), true), Some("button"));
+        // The focused control became disabled: start over.
+        assert_eq!(controls.next(Some("gone"), false), Some("list"));
+    }
 }

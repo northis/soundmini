@@ -54,6 +54,17 @@ fn main() {
         .unwrap_or_else(|| "dev".to_string());
     let mut res = winresource::WindowsResource::new();
     res.set_icon(ico_path.to_str().unwrap_or(""));
+    // Without Common Controls 6 the system file dialog crashes in comdlg32.
+    res.set_manifest(
+        r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+</assembly>"#,
+    );
     res.set("FileDescription", "Soundmini Player");
     res.set("ProductName", "Soundmini Player");
     res.set("OriginalFilename", "soundmini-player.exe");

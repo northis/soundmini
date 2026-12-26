@@ -104,6 +104,7 @@ impl AudioEngine {
 
     pub fn stop(&self) {
         self.shared.started.store(false, Ordering::Relaxed);
+        self.shared.finished.store(false, Ordering::Relaxed);
         self.shared.position_ms.store(0, Ordering::Relaxed);
         self.send(Command::Stop);
     }
@@ -181,7 +182,7 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
         }
         let (_, handle) = output.as_ref()?;
         let file = std::fs::File::open(path).ok()?;
-        let decoder = rodio::Decoder::new(std::io::BufReader::new(file)).ok()?;
+        let mut decoder = rodio::Decoder::new(std::io::BufReader::new(file)).ok()?;
         let duration = decoder
             .total_duration()
             .map(|d| d.as_secs_f64())
@@ -189,6 +190,12 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
         shared
             .duration_ms
             .store((duration * 1000.0) as u64, Ordering::Relaxed);
+        // A format that cannot seek plays from the start, and says so.
+        let at_s = if at_s > 0.0 && decoder.try_seek(Duration::from_secs_f64(at_s)).is_err() {
+            0.0
+        } else {
+            at_s
+        };
         let source = Positioned {
             inner: decoder,
             shared: shared.clone(),

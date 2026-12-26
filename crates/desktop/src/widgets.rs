@@ -37,8 +37,47 @@ impl State {
 pub enum Variant {
     /// Filled with the accent colour (primary action).
     Accent,
+    /// The round accent button (play/pause).
+    AccentRound,
     /// Bordered, neutral surface (secondary action).
     Default,
+    /// Bordered surface of a toggle that is on.
+    Selected,
+    /// Bordered surface with a warning label (log out).
+    Danger,
+    /// No surface until the pointer is over it (icon buttons on a bar).
+    Ghost,
+    /// A ghost toggle that is on.
+    GhostSelected,
+}
+
+/// Glyphs of the system icon font.
+pub mod icon {
+    pub const PLAY: &str = "\u{E768}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const PREVIOUS: &str = "\u{E892}";
+    pub const NEXT: &str = "\u{E893}";
+    pub const REPEAT_ALL: &str = "\u{E8EE}";
+    pub const REPEAT_ONE: &str = "\u{E8ED}";
+    pub const SHUFFLE: &str = "\u{E8B1}";
+    pub const VOLUME: &str = "\u{E767}";
+    pub const MUTE: &str = "\u{E74F}";
+    pub const REFRESH: &str = "\u{E72C}";
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const SUN: &str = "\u{E706}";
+    pub const MOON: &str = "\u{E708}";
+    pub const DOWNLOAD: &str = "\u{E896}";
+    pub const CLOSE: &str = "\u{E711}";
+    pub const CHEVRON_DOWN: &str = "\u{E70D}";
+    pub const UP: &str = "\u{E74A}";
+    pub const DOWN: &str = "\u{E74B}";
+}
+
+fn is_icon(label: &str) -> bool {
+    label
+        .chars()
+        .next()
+        .is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))
 }
 
 /// Draw a button and return the state it was drawn in.
@@ -51,69 +90,88 @@ pub fn button(
     state: State,
     font_size: f32,
 ) {
-    let radius = 8.0;
-    let (top, bottom, border, text) = match variant {
-        Variant::Accent => {
-            let base = if matches!(state, State::Disabled) {
-                palette.track
-            } else {
-                palette.accent
-            };
-            let top = match state {
-                State::Hover => lighten(base, 0.12),
-                State::Pressed => darken(base, 0.12),
-                _ => base,
-            };
-            let bottom = match state {
-                State::Pressed => darken(base, 0.06),
-                _ => top,
-            };
-            let text = if matches!(state, State::Disabled) {
-                palette.muted
-            } else {
-                Color::hex(0xffffff)
-            };
-            (top, bottom, top.with_alpha(0.0), text)
-        }
-        Variant::Default => {
-            let base = palette.panel2;
-            let (top, bottom) = match state {
-                State::Hover => (lighten(base, 0.06), lighten(base, 0.06)),
-                State::Pressed => (darken(base, 0.06), darken(base, 0.06)),
-                _ => (base, base),
-            };
-            let border = match state {
-                State::Hover => palette.border,
-                State::Disabled => palette.border_soft,
-                _ => palette.border_soft,
-            };
-            let text = match state {
-                State::Disabled => palette.muted,
-                _ => palette.text,
-            };
-            (top, bottom, border, text)
-        }
-    };
-
-    if (top.0, top.1, top.2) == (bottom.0, bottom.1, bottom.2) {
-        paint.fill_round(rect, radius, top);
+    let accent = matches!(variant, Variant::Accent | Variant::AccentRound);
+    let radius = if variant == Variant::AccentRound {
+        rect.h() / 2.0
     } else {
-        paint.fill_round_grad(rect, radius, top, bottom);
-    }
-    if border.3 > 0.0 {
+        8.0
+    };
+    let selected = matches!(variant, Variant::Selected | Variant::GhostSelected);
+    let ghost = matches!(variant, Variant::Ghost | Variant::GhostSelected);
+    let fill = match (accent, state) {
+        (true, State::Disabled) => palette.track,
+        (true, State::Hover) => lighten(palette.accent, 0.12),
+        (true, State::Pressed) => darken(palette.accent, 0.12),
+        (true, State::Normal) => palette.accent,
+        (false, State::Hover) => palette.border_soft,
+        (false, State::Pressed) => palette.border,
+        (false, _) if ghost => palette.panel2.with_alpha(0.0),
+        (false, State::Normal) if selected => palette.accent_soft,
+        (false, _) => palette.panel2,
+    };
+    let text = match state {
+        State::Disabled if accent => palette.muted,
+        State::Disabled => palette.muted.with_alpha(0.5),
+        _ if accent => Color::hex(0xffffff),
+        _ if selected => palette.accent,
+        _ if variant == Variant::Danger => palette.danger,
+        _ => palette.text,
+    };
+    paint.fill_round(rect, radius, fill);
+    if !accent && !ghost {
+        let border = match state {
+            State::Disabled => palette.border_soft,
+            _ if selected => palette.accent,
+            _ => palette.border,
+        };
         paint.stroke_round(rect, radius, border, 1.0);
     }
-    let weight: DWRITE_FONT_WEIGHT = if matches!(variant, Variant::Accent) {
+    if is_icon(label) {
+        paint.icon(label, rect, font_size, text);
+        return;
+    }
+    let weight = if accent || selected {
         DWRITE_FONT_WEIGHT_SEMI_BOLD
     } else {
         DWRITE_FONT_WEIGHT_NORMAL
     };
-    let text_rect = if matches!(state, State::Pressed) {
-        rect.inset(0.0, 0.0).offset(0.0, 1.0)
-    } else {
-        rect
+    paint.text_center(label, rect, font_size, weight, text);
+}
+
+/// Width of a button that fits any of *labels* (translations differ in length),
+/// but not less than *min*.
+pub fn button_width(paint: &Paint, labels: &[&str], font_size: f32, min: f32) -> f32 {
+    let widths = labels
+        .iter()
+        .map(|label| paint.measure_text(label, font_size, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 32.0);
+    widths.fold(min, f32::max).ceil()
+}
+
+/// Draw a horizontal slider filled to *ratio* (0..1).
+pub fn slider(paint: &Paint, palette: &Palette, rect: Rect, ratio: f32, state: State) {
+    let (half, thumb) = match state {
+        State::Disabled => (2.0, 0.0),
+        State::Normal => (2.0, 6.0),
+        State::Hover => (3.0, 7.0),
+        State::Pressed => (3.0, 8.0),
     };
-    paint.text_center(label, text_rect, font_size, weight, text);
+    let mid = (rect.t + rect.b) / 2.0;
+    paint.fill_round(
+        Rect::new(rect.l, mid - half, rect.r, mid + half),
+        half,
+        palette.track,
+    );
+    if state == State::Disabled {
+        return;
+    }
+    let x = rect.l + rect.w() * ratio.clamp(0.0, 1.0);
+    let color = if state == State::Pressed {
+        darken(palette.accent, 0.12)
+    } else {
+        palette.accent
+    };
+    paint.fill_round(Rect::new(rect.l, mid - half, x, mid + half), half, color);
+    paint.circle(x, mid, thumb, color);
 }
 
 impl Rect {
@@ -203,7 +261,7 @@ impl TextCursor {
         if a == b {
             None
         } else {
-            Some((a, b))
+            Some((a.min(b), a.max(b)))
         }
     }
     fn byte_index(text: &str, char_index: usize) -> usize {
@@ -349,6 +407,8 @@ impl TextCursor {
         if self.delete_selection(text) {
             return true;
         }
+        // A click leaves an empty selection behind; do not let it grow here.
+        self.anchor = None;
         if self.pos == 0 {
             return false;
         }
@@ -381,6 +441,7 @@ impl TextCursor {
         if self.delete_selection(text) {
             return true;
         }
+        self.anchor = None;
         let len = text.chars().count();
         if self.pos >= len {
             return false;
@@ -390,21 +451,43 @@ impl TextCursor {
         text.replace_range(b..b + next, "");
         true
     }
-    pub fn move_left(&mut self, text: &str, shift: bool) {
-        let target = if let Some((start, _)) = self.selection(text) {
-            start
-        } else {
-            self.pos.saturating_sub(1)
+    pub fn move_left(&mut self, text: &str, shift: bool, ctrl: bool) {
+        let target = match self.selection(text) {
+            Some((start, _)) if !shift && !ctrl => start,
+            _ if ctrl => Self::word_start_before(text, self.pos),
+            _ => self.pos.saturating_sub(1),
         };
         self.move_to(target, shift);
     }
-    pub fn move_right(&mut self, text: &str, shift: bool) {
-        let target = if let Some((_, end)) = self.selection(text) {
-            end
-        } else {
-            (self.pos + 1).min(text.chars().count())
+    pub fn move_right(&mut self, text: &str, shift: bool, ctrl: bool) {
+        let target = match self.selection(text) {
+            Some((_, end)) if !shift && !ctrl => end,
+            _ if ctrl => Self::word_start_after(text, self.pos),
+            _ => (self.pos + 1).min(text.chars().count()),
         };
         self.move_to(target, shift);
+    }
+    fn word_start_before(text: &str, pos: usize) -> usize {
+        let chars: Vec<char> = text.chars().collect();
+        let mut at = pos.min(chars.len());
+        while at > 0 && !chars[at - 1].is_alphanumeric() {
+            at -= 1;
+        }
+        while at > 0 && chars[at - 1].is_alphanumeric() {
+            at -= 1;
+        }
+        at
+    }
+    fn word_start_after(text: &str, pos: usize) -> usize {
+        let chars: Vec<char> = text.chars().collect();
+        let mut at = pos.min(chars.len());
+        while at < chars.len() && chars[at].is_alphanumeric() {
+            at += 1;
+        }
+        while at < chars.len() && !chars[at].is_alphanumeric() {
+            at += 1;
+        }
+        at
     }
     pub fn move_home(&mut self, shift: bool) {
         self.move_to(0, shift);
@@ -434,6 +517,7 @@ pub struct FieldState<'a> {
     pub text: &'a str,
     pub placeholder: &'a str,
     pub focused: bool,
+    pub hovered: bool,
     pub error: bool,
     pub blink_on: bool,
     pub font_size: f32,
@@ -450,6 +534,7 @@ pub fn text_field(
         text,
         placeholder,
         focused,
+        hovered,
         error,
         blink_on,
         font_size,
@@ -460,6 +545,8 @@ pub fn text_field(
         (palette.panel2, palette.danger, 1.5)
     } else if focused {
         (palette.panel2, palette.accent, 1.5)
+    } else if *hovered {
+        (palette.panel2, palette.muted, 1.0)
     } else {
         (palette.panel2, palette.border, 1.0)
     };
@@ -479,13 +566,22 @@ pub fn text_field(
         0.0
     };
     let usable = (text_rect.w() - 2.0).max(1.0);
-    let scroll_x = if focused && caret_at > usable {
-        caret_at - usable
+    let scroll_x = if focused {
+        // Move the view only when the caret leaves it.
+        let longest = (paint.measure_text(text, font_size, weight) - usable).max(0.0);
+        cursor
+            .scroll_x
+            .clamp((caret_at - usable).max(0.0), caret_at)
+            .min(longest)
     } else {
         0.0
     };
     cursor.scroll_x = scroll_x;
-    let draw_rect = text_rect.offset(-scroll_x, 0.0);
+    let mut draw_rect = text_rect.offset(-scroll_x, 0.0);
+    if focused {
+        // Clipped by the field, not shortened with an ellipsis.
+        draw_rect.r = draw_rect.l + 10_000.0;
+    }
 
     paint.push_clip(text_rect);
     if focused {
@@ -504,7 +600,7 @@ pub fn text_field(
             }
         }
     }
-    if text.is_empty() && !placeholder.is_empty() && !focused {
+    if text.is_empty() && !placeholder.is_empty() {
         paint.text(
             placeholder,
             draw_rect,
@@ -537,4 +633,48 @@ pub fn text_field(
     }
     paint.pop_clip();
     text_rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(pos: usize) -> TextCursor {
+        TextCursor {
+            pos,
+            anchor: Some(pos), // the state after a mouse click
+            scroll_x: 0.0,
+        }
+    }
+
+    #[test]
+    fn deleting_after_a_click_does_not_select_text() {
+        let mut text = "abcd".to_string();
+        let mut cursor = at(4);
+        cursor.backspace(&mut text, false);
+        cursor.backspace(&mut text, false);
+        assert_eq!((text.as_str(), cursor.selection(&text)), ("ab", None));
+        let mut cursor = at(0);
+        cursor.delete_forward(&mut text);
+        assert_eq!((text.as_str(), cursor.selection(&text)), ("b", None));
+    }
+
+    #[test]
+    fn shift_arrows_keep_extending_and_plain_arrows_collapse() {
+        let text = "sound.example.com";
+        let mut cursor = at(5);
+        cursor.move_left(text, true, false);
+        cursor.move_left(text, true, false);
+        assert_eq!(cursor.selection(text), Some((3, 5)));
+        cursor.move_right(text, false, false);
+        assert_eq!((cursor.pos, cursor.selection(text)), (5, None));
+        cursor.move_right(text, false, true);
+        assert_eq!(cursor.pos, 6);
+        cursor.move_left(text, true, true);
+        assert_eq!(cursor.selection(text), Some((0, 6)));
+        // A selection made backwards must be safe to delete.
+        let mut text = text.to_string();
+        assert!(cursor.delete_selection(&mut text));
+        assert_eq!(text, "example.com");
+    }
 }

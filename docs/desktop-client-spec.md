@@ -21,8 +21,9 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
 
 - Режим только пользовательский: `HKCU`, без `AllUsers`, без прав
   администратора.
-- Путь установки по умолчанию `%LOCALAPPDATA%\Programs\Soundmini Player`,
-  можно выбрать свой (без `Program Files`).
+- Путь установки по умолчанию `%LOCALAPPDATA%\Programs\SoundminiPlayer`,
+  можно выбрать свой (без `Program Files`). К папке, выбранной через
+  «Обзор», добавляется `SoundminiPlayer`, если путь на неё не заканчивается.
 - Установка сопровождается небольшой анимацией прогресса в центре экрана.
 - После установки — рестарт уже из установленной папки.
 - Ярлыки: меню «Пуск» и, если выбрано, рабочий стол; ярлык деинсталляции;
@@ -33,7 +34,7 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
   реестре: exe `soundmini-player.exe`, маркер `.soundmini-player-install.json`,
   реестр `Software\Soundmini Player`, ключ деинсталляции
   `Software\Microsoft\Windows\CurrentVersion\Uninstall\Soundmini Player`,
-  папки `%LOCALAPPDATA%\Programs\Soundmini Player`, `%APPDATA%\Soundmini
+  папки `%LOCALAPPDATA%\Programs\SoundminiPlayer`, `%APPDATA%\Soundmini
   Player`, `%LOCALAPPDATA%\Soundmini Player\cache`, ярлыки
   `Soundmini Player.lnk`.
 - Иконка `.exe` — как у PWA: `static/icons/icon-512.png` (фиолетовый
@@ -94,6 +95,9 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
   переключатель темы, шестерёнка настроек.
 - Список треков (виртуализированный): колонки как в PWA, пустое состояние,
   обложка по наведению/клику, сортировка.
+- Все элементы имеют состояния normal/hover/pressed/disabled/focus; действие —
+  при отпускании кнопки мыши. Tab/Shift+Tab — обход, Enter/Space — нажатие,
+  стрелки — слайдеры и список, Space — пауза, Esc — закрыть настройки.
 - Плеер-бар: обложка, название/артист, prev/play/next, repeat/shuffle, seek
   с полосой прокэшированного, громкость/mute. Текущий трек и позиция
   сохраняются и восстанавливаются после обновления (если музыка играла) и
@@ -138,6 +142,8 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
 - Деинсталлятор — запись в «Установка и удаление программ» и ярлык.
 - Два варианта: с сохранением настроек и с полным удалением (стирает
   настройки, кэш, cookie).
+- Закрывает запущенный плеер. Удаляет файлы программы и её папку без окон
+  консоли; папка с посторонними файлами остаётся.
 - Удаляет ярлыки, запись реестра, маркер; `%APPDATA%\Soundmini Player` — по
   выбору (оставить/удалить).
 

@@ -190,7 +190,7 @@ pub fn validate(raw: &str) -> PathCheck {
     let path = PathBuf::from(&expanded);
     if !path.is_absolute() {
         return PathCheck::Invalid(
-            "Нужен полный путь, например C:\\Users\\...\\Soundmini Player".to_string(),
+            "Нужен полный путь, например C:\\Users\\...\\SoundminiPlayer".to_string(),
         );
     }
     if let Some(where_) = needs_elevation(&path) {
@@ -246,11 +246,11 @@ mod tests {
     fn drive_root_and_system_folders_need_elevation() {
         assert!(matches!(validate("C:\\"), PathCheck::NeedsElevation(_)));
         assert!(matches!(
-            validate("C:\\Windows\\Soundmini Player"),
+            validate("C:\\Windows\\SoundminiPlayer"),
             PathCheck::NeedsElevation(_)
         ));
         assert!(matches!(
-            validate("C:\\Program Files\\Soundmini Player"),
+            validate("C:\\Program Files\\SoundminiPlayer"),
             PathCheck::NeedsElevation(_)
         ));
     }
@@ -259,7 +259,7 @@ mod tests {
     fn a_user_folder_is_accepted_and_created_silently() {
         let base = std::env::temp_dir().join(format!("smp-validate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let target = base.join("Nested").join("Soundmini Player");
+        let target = base.join("Nested").join("SoundminiPlayer");
         let result = validate(&target.to_string_lossy());
         assert!(result.is_ok(), "{result:?}");
         // Rolled back after the probe, so validation leaves no traces.
