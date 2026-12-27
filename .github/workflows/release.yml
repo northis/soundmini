@@ -114,6 +114,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - uses: actions/download-artifact@v4
         with:
+          # Not the build record that the docker job uploads.
+          pattern: soundmini-*
           path: dist
           merge-multiple: true
       - name: Keep the old player asset name
