@@ -20,13 +20,14 @@ serde_json.workspace = true
 chrono.workspace = true
 image.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
-rodio = { version = "0.19", default-features = false, features = [
+rodio = { version = "0.21", default-features = false, features = [
+  "playback",
   "symphonia-mp3",
   "symphonia-aac",
   "symphonia-isomp4",
-  "symphonia-vorbis",
+  "vorbis",
   "symphonia-flac",
-  "symphonia-wav",
+  "wav",
 ] }
 
 [target.'cfg(windows)'.dependencies.windows]

@@ -131,10 +131,10 @@ struct Positioned<S> {
 
 impl<S> Iterator for Positioned<S>
 where
-    S: Source<Item = i16>,
+    S: Source,
 {
-    type Item = i16;
-    fn next(&mut self) -> Option<i16> {
+    type Item = rodio::Sample;
+    fn next(&mut self) -> Option<rodio::Sample> {
         let sample = self.inner.next()?;
         self.samples += 1;
         let channels = self.inner.channels().max(1) as u64;
@@ -148,10 +148,10 @@ where
 
 impl<S> Source for Positioned<S>
 where
-    S: Source<Item = i16>,
+    S: Source,
 {
-    fn current_frame_len(&self) -> Option<usize> {
-        self.inner.current_frame_len()
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
     }
     fn channels(&self) -> u16 {
         self.inner.channels()
@@ -164,25 +164,31 @@ where
     }
 }
 
+type FileDecoder = rodio::Decoder<std::io::BufReader<std::fs::File>>;
+
+fn open(path: &std::path::Path) -> Option<FileDecoder> {
+    // From a `File`, not a reader: m4a needs the file length.
+    rodio::Decoder::try_from(std::fs::File::open(path).ok()?).ok()
+}
+
 fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
-    use rodio::{OutputStream, OutputStreamHandle, Sink};
-    let mut output: Option<(OutputStream, OutputStreamHandle)> = None;
+    use rodio::{OutputStream, OutputStreamBuilder, Sink};
+    let mut output: Option<OutputStream> = None;
     let mut sink: Option<Sink> = None;
     let mut current: Option<PathBuf> = None;
     let mut want_playing = false;
 
-    let start = |output: &mut Option<(OutputStream, OutputStreamHandle)>,
+    let start = |output: &mut Option<OutputStream>,
                  shared: &Arc<Shared>,
                  path: &PathBuf,
                  at_s: f64,
                  want_playing: bool|
      -> Option<Sink> {
         if output.is_none() {
-            *output = OutputStream::try_default().ok();
+            *output = OutputStreamBuilder::open_default_stream().ok();
         }
-        let (_, handle) = output.as_ref()?;
-        let file = std::fs::File::open(path).ok()?;
-        let mut decoder = rodio::Decoder::new(std::io::BufReader::new(file)).ok()?;
+        let mixer = output.as_ref()?.mixer();
+        let mut decoder = open(path)?;
         let duration = decoder
             .total_duration()
             .map(|d| d.as_secs_f64())
@@ -202,7 +208,7 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
             start_s: at_s,
             samples: 0,
         };
-        let new_sink = Sink::try_new(handle).ok()?;
+        let new_sink = Sink::connect_new(mixer);
         new_sink.set_volume(shared.volume());
         new_sink.append(source);
         if !want_playing {
@@ -275,6 +281,27 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m4a_plays_and_seeks() {
+        // Its index is at the end of the file, as in most m4a files.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone.m4a");
+        let mut decoder = open(path.as_ref()).expect("decoder");
+        assert!(decoder.total_duration().unwrap() >= Duration::from_secs(1));
+        decoder.try_seek(Duration::from_millis(500)).unwrap();
+        let left = decoder.count();
+        assert!((10_000..30_000).contains(&left), "{left}");
+    }
+
+    #[test]
+    fn wav_and_ogg_decode() {
+        // Their codecs are separate features of the decoder library.
+        for name in ["tone.wav", "tone.ogg"] {
+            let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
+            let samples = open(path.as_ref()).map(Iterator::count);
+            assert!(samples > Some(1000), "{name}: {samples:?}");
+        }
+    }
 
     #[test]
     fn shared_volume_and_position_round_trip() {

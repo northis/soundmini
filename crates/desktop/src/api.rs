@@ -28,8 +28,6 @@ pub struct Playlist {
     pub last_sync_status: Option<String>,
     #[serde(default)]
     pub last_sync_error: Option<String>,
-    #[serde(default)]
-    pub last_synced_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -292,6 +290,18 @@ pub fn clear_cache(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_synced_playlist_from_the_server_is_read() {
+        // The server sends its timestamps as ISO text.
+        let body = r#"{"playlists":[{"id":1,"name":"Main","folder_name":"Main","syncable":true,
+            "readonly":false,"track_count":2,"last_scanned_at":"2026-12-27T01:00:00.000000+00:00",
+            "last_scan_error":null,"last_synced_at":"2026-12-27T01:00:00.000000+00:00",
+            "last_sync_status":"ok","last_sync_error":null,"sync_available":true}],
+            "main_playlist":"Main","sync_available":true}"#;
+        let response: PlaylistsResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(response.playlists[0].track_count, 2);
+    }
 
     #[test]
     fn cache_limit_removes_oldest_files() {
