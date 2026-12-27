@@ -318,6 +318,82 @@ fn finish_interactive() {
     let _ = ();
 }
 
+/// Offer to start the installed copy.
+#[cfg(windows)]
+fn offer_run(installed: &std::path::Path) -> Result<()> {
+    if ask_yes(&format!("Run {} now?", installed.display()), true)? {
+        match std::process::Command::new(installed).status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => eprintln!("installed soundmini exited with {s}"),
+            Err(err) => eprintln!("cannot start {}: {err}", installed.display()),
+        }
+    }
+    Ok(())
+}
+
+/// Version of an installed exe. The file itself is asked: an update replaces the
+/// exe but not the version in the install marker.
+#[cfg(windows)]
+fn exe_version(exe: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new(exe)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    text.split_whitespace().last().map(str::to_string)
+}
+
+/// The installer runs, but Soundmini is already installed in *dir*: start that
+/// copy when it is not older, else update or remove it.
+#[cfg(windows)]
+fn offer_existing(dir: &std::path::Path, mode: &install::Mode) -> Result<()> {
+    use std::cmp::Ordering;
+    let exe = dir.join("soundmini.exe");
+    let installed = exe_version(&exe).unwrap_or_else(|| "0".to_string());
+    println!(
+        "{} {installed} is already installed in {}.",
+        style::accent("Soundmini"),
+        dir.display()
+    );
+    match update::compare_tags(VERSION, &installed) {
+        Ordering::Equal => return offer_run(&exe),
+        Ordering::Less => {
+            println!("It is newer than this installer ({VERSION}).");
+            return offer_run(&exe);
+        }
+        Ordering::Greater => {}
+    }
+    println!("This installer has version {VERSION}.");
+    println!("  1 - update the installed version");
+    println!("  2 - remove the installed version");
+    print!("Your choice (Enter to cancel): ");
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let choice = win::read_plain_line()?;
+    // A separate process: an all-users install restarts itself elevated with
+    // its own arguments.
+    let mut command = std::process::Command::new(install::exe_path()?);
+    let update = match choice.trim() {
+        "1" => true,
+        "2" => false,
+        _ => return Ok(()),
+    };
+    if update {
+        // The installed .env stays: one beside the installer must not replace it.
+        command.arg("--env-file").arg(dir.join(".env"));
+        command.arg("install").arg("--dir").arg(dir);
+    } else {
+        command.arg("uninstall");
+    }
+    if matches!(mode, install::Mode::AllUsers) {
+        command.arg("--allusers");
+    }
+    if command.status()?.success() && update {
+        println!("Run `soundmini start` to move the service container to this version.");
+        offer_run(&exe)?;
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     style::init();
@@ -331,6 +407,20 @@ async fn main() -> Result<()> {
     update::cleanup_old_exe();
     let cli = Cli::parse();
     if std::env::args().len() == 1 {
+        #[cfg(windows)]
+        if win::console_is_own() || std::env::var_os("SOUNDMINI_INTERACTIVE").is_some() {
+            if let Some((dir, mode, _)) = install::find_install() {
+                let dir = install::canonical_install_dir(&dir);
+                let current = install::exe_path()?;
+                if current.parent().map(install::canonical_install_dir) != Some(dir.clone()) {
+                    if let Err(err) = offer_existing(&dir, &mode) {
+                        eprintln!("{} {err}", style::err("error:"));
+                    }
+                    finish_interactive();
+                    return Ok(());
+                }
+            }
+        }
         // Started by double-click: show help, status, update check and keep the window.
         let mut cmd = <Cli as clap::CommandFactory>::command();
         let _ = cmd.print_help();
@@ -393,16 +483,7 @@ async fn main() -> Result<()> {
                     if let Some((dir, _mode, _)) = install::find_install() {
                         let installed = dir.join("soundmini.exe");
                         println!("Installed to {}.", dir.display());
-                        if ask_yes(&format!("Run {} now?", installed.display()), true)? {
-                            let status = std::process::Command::new(&installed).status();
-                            match status {
-                                Ok(s) if s.success() => {}
-                                Ok(s) => eprintln!("installed soundmini exited with {s}"),
-                                Err(err) => {
-                                    eprintln!("cannot start {}: {err}", installed.display())
-                                }
-                            }
-                        }
+                        offer_run(&installed)?;
                     } else {
                         eprintln!("install finished but the installation was not found");
                     }

@@ -11,7 +11,9 @@
 <p align="center">
   <a href="https://github.com/northis/soundmini/releases/latest"><img src="https://img.shields.io/github/v/release/northis/soundmini?label=release&color=7c3aed" alt="Latest release" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-host-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/download-host%20installer-facc15?labelColor=2e1065" alt="Download the host installer" /></a>
-  <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=bytes&label=installer%20size&suffix=%20B&color=7c3aed" alt="Installer size" />
+  <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=host&label=host%20size&color=7c3aed" alt="Host installer size" />
+  <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/download-player%20installer-facc15?labelColor=2e1065" alt="Download the player installer" /></a>
+  <img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=player&label=player%20size&color=7c3aed" alt="Player installer size" />
   <a href="https://github.com/northis/soundmini/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/northis/soundmini/ci.yml?branch=master&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/northis/soundmini?color=7c3aed" alt="License: MIT" /></a>
 </p>
@@ -63,6 +65,27 @@ soundmini start           # pull and run the Docker service
 soundmini status          # install, tools, container
 soundmini update          # update the utility and the container image
 ```
+
+## Windows client
+
+Soundmini Player is a native Windows app for the library. It does not use a
+browser engine and needs no administrator rights.
+
+1. Download and run
+   [`soundmini-player-installer-x86_64-pc-windows-msvc.exe`](https://github.com/northis/soundmini/releases/latest/download/soundmini-player-installer-x86_64-pc-windows-msvc.exe).
+   It installs the player for the current user.
+2. Enter the domain of your Soundmini server. If Cloudflare Access protects the
+   server, the login opens in a private browser window and the player keeps the
+   token encrypted with DPAPI.
+3. Select a playlist and play. The player saves each played track to a local
+   cache and remembers the track and its position.
+
+The player checks GitHub Releases every hour. The **Update** button downloads
+the new version and restarts the player at the same position.
+
+If the program is already installed, its installer compares the versions. For
+the same version it offers to start the installed copy. For an older version it
+offers to update or remove it. The host installer does the same.
 
 ## Configure
 
@@ -128,5 +151,7 @@ binaries in a GitHub Release, and the image in ghcr.
 ## Documentation
 
 - [LICENSE](LICENSE) — MIT.
+- [`docs/desktop-client-spec.md`](docs/desktop-client-spec.md) - requirements for
+  the Windows client (in Russian).
 - [`deploy/docker`](deploy/docker) — Dockerfile and compose files for the
   server image.

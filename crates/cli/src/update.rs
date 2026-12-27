@@ -270,8 +270,7 @@ pub fn latest_release() -> Option<(String, String)> {
     let assets = value.get("assets")?.as_array()?;
     let asset = assets
         .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))
-        .or_else(|| assets.first())?;
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))?;
     let url = asset.get("browser_download_url")?.as_str()?.to_string();
     Some((tag, url))
 }
@@ -612,7 +611,7 @@ fn resolve_start_tag(
 }
 
 /// Compare two release tags as dot-separated numbers, ignoring a leading `v`.
-fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
+pub fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
     fn parts(tag: &str) -> Vec<u64> {
         tag.trim_start_matches('v')
             .split(['.', '-', '+'])

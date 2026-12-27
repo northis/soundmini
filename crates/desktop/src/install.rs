@@ -3,7 +3,7 @@
 //!
 //! Everything goes to HKCU and `%LOCALAPPDATA%`, so no elevation is needed.
 
-use crate::paths;
+use crate::{paths, update};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,42 @@ pub fn is_installed_copy() -> bool {
     }
 }
 
+/// Version of the installed exe. The file itself is asked first: an update from
+/// inside the player replaces the exe but not the version in the registry.
+pub fn installed_version(install: &Install) -> String {
+    exe_version(&install.exe)
+        .or_else(|| reg_get(paths::REG_KEY, "Version"))
+        .unwrap_or_else(|| "0".to_string())
+}
+
+/// `major.minor.patch` from the version resource of an exe.
+#[cfg(windows)]
+fn exe_version(exe: &Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+    let path = wide_os(exe);
+    let path = PCWSTR(path.as_ptr());
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(path, 0, size, data.as_mut_ptr() as *mut _).ok()?;
+        let mut info = std::ptr::null_mut();
+        let mut len = 0u32;
+        let root = windows::core::w!("\\");
+        let found = VerQueryValueW(data.as_ptr() as *const _, root, &mut info, &mut len);
+        if !found.as_bool() || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>() {
+            return None;
+        }
+        let info = (info as *const VS_FIXEDFILEINFO).read_unaligned();
+        let (high, low) = (info.dwFileVersionMS, info.dwFileVersionLS);
+        Some(format!("{}.{}.{}", high >> 16, high & 0xffff, low >> 16))
+    }
+}
+
 pub fn write_marker(dir: &Path, exe: &Path, version: &str) -> Result<()> {
     let value = serde_json::json!({
         "installed_at": chrono::Utc::now().to_rfc3339(),
@@ -72,7 +108,15 @@ pub fn install_into(dir: &Path, version: &str) -> Result<PathBuf> {
     let dir = paths::plain_path(dir);
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(paths::EXE_NAME);
-    if paths::plain_path(&current) != target {
+    if target.is_file() && paths::plain_path(&current) != target {
+        // Over an existing copy: a rename works even while that exe still exits.
+        let new = paths::new_next_to(&target);
+        std::fs::copy(&current, &new)?;
+        if !update::swap_exe(&target) {
+            let _ = std::fs::remove_file(&new);
+            bail!("не удалось заменить {}", target.display());
+        }
+    } else if paths::plain_path(&current) != target {
         let tmp = dir.join(format!("{}.tmp", paths::EXE_NAME));
         std::fs::copy(&current, &tmp)?;
         std::fs::rename(&tmp, &target)?;
@@ -522,6 +566,14 @@ mod tests {
         let text = std::fs::read_to_string(marker_path(&dir)).unwrap();
         assert!(text.contains("user"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exe_version_comes_from_the_file() {
+        // The build script puts the same resource into the test exe.
+        let own = exe_version(&std::env::current_exe().unwrap());
+        assert_eq!(own.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(exe_version(Path::new("Cargo.toml")), None);
     }
 
     #[test]

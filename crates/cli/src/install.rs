@@ -505,7 +505,7 @@ fn ask_yes(prompt: &str) -> Result<bool> {
 
 /// Canonicalize without the `\\?\` prefix: that extended-length form is valid for
 /// the file APIs but breaks the command line the shell runs for uninstall.
-fn canonical_install_dir(dir: &Path) -> PathBuf {
+pub fn canonical_install_dir(dir: &Path) -> PathBuf {
     let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     win::plain_path(&canonical)
 }

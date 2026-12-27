@@ -30,6 +30,8 @@ const BUTTON_FONT: f32 = 13.0;
 pub enum Answer {
     Primary,
     Secondary,
+    /// Closed without a choice (Esc or the close button).
+    Closed,
 }
 
 struct DialogState {
@@ -39,6 +41,8 @@ struct DialogState {
     secondary: String,
     /// An info dialog has only the primary button.
     info_only: bool,
+    /// Both buttons act, so closing is separate: it has its own button.
+    closable: bool,
     answer: Option<Answer>,
     hover: Option<&'static str>,
     pressed: Option<&'static str>,
@@ -51,6 +55,7 @@ struct DialogState {
     card: Rect,
     primary_rect: Rect,
     secondary_rect: Rect,
+    close_rect: Rect,
     dark: bool,
 }
 
@@ -59,7 +64,7 @@ thread_local! {
 }
 
 /// Show a modal two-button dialog in the app's theme and return the answer.
-/// `primary` is the default (Enter), `secondary` is Esc.
+/// The question is about deleting, so `secondary` is the default (Enter).
 pub fn confirm(
     owner: Option<HWND>,
     title: &str,
@@ -67,12 +72,18 @@ pub fn confirm(
     primary: &str,
     secondary: &str,
 ) -> Answer {
-    show(owner, title, message, primary, secondary, false)
+    show(owner, title, message, primary, secondary, false, false)
+}
+
+/// Show a modal dialog with two actions and a close button. `primary` is the
+/// default (Enter); Esc closes it without a choice.
+pub fn choose(title: &str, message: &str, primary: &str, secondary: &str) -> Answer {
+    show(None, title, message, primary, secondary, false, true)
 }
 
 /// Show a modal one-button notice in the app's theme.
 pub fn info(owner: Option<HWND>, title: &str, message: &str, primary: &str) -> Answer {
-    show(owner, title, message, primary, "", true)
+    show(owner, title, message, primary, "", true, false)
 }
 
 fn show(
@@ -82,6 +93,7 @@ fn show(
     primary: &str,
     secondary: &str,
     info_only: bool,
+    closable: bool,
 ) -> Answer {
     let dark = theme::is_dark(&crate::config::Config::load_default().theme);
     let state = Rc::new(RefCell::new(DialogState {
@@ -90,23 +102,29 @@ fn show(
         primary: primary.to_string(),
         secondary: secondary.to_string(),
         info_only,
+        closable,
         answer: None,
         hover: None,
         pressed: None,
-        // Every question here is about deleting: Enter must not delete.
-        focus: if info_only { "primary" } else { "secondary" },
+        // A `confirm` question is about deleting: Enter must not delete.
+        focus: if info_only || closable {
+            "primary"
+        } else {
+            "secondary"
+        },
         focus_visible: !info_only,
         paint: None,
         scale: 1.0,
         card: Rect::default(),
         primary_rect: Rect::default(),
         secondary_rect: Rect::default(),
+        close_rect: Rect::default(),
         dark,
     }));
     DIALOG.with(|slot| *slot.borrow_mut() = Some(state.clone()));
 
     let Ok(module) = crate::win::module_handle() else {
-        return Answer::Secondary;
+        return Answer::Closed;
     };
     unsafe {
         let _ = RegisterClassExW(&WNDCLASSEXW {
@@ -153,7 +171,7 @@ fn show(
             None,
         ) {
             Ok(hwnd) => hwnd,
-            Err(_) => return Answer::Secondary,
+            Err(_) => return Answer::Closed,
         }
     };
     unsafe {
@@ -173,7 +191,7 @@ fn show(
     }
     DIALOG.with(|slot| *slot.borrow_mut() = None);
     let answer = state.borrow().answer;
-    answer.unwrap_or(Answer::Secondary)
+    answer.unwrap_or(Answer::Closed)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -269,10 +287,10 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             if let Some(id) = pressed {
                 if hit_button(&st, mx, my) == Some(id) {
-                    st.answer = Some(if id == "primary" {
-                        Answer::Primary
-                    } else {
-                        Answer::Secondary
+                    st.answer = Some(match id {
+                        "primary" => Answer::Primary,
+                        "secondary" => Answer::Secondary,
+                        _ => Answer::Closed,
                     });
                     drop(st);
                     unsafe {
@@ -298,7 +316,7 @@ extern "system" fn dialog_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                 }
                 0x1B => {
-                    state.borrow_mut().answer = Some(Answer::Secondary);
+                    state.borrow_mut().answer = Some(Answer::Closed);
                     unsafe {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -366,6 +384,8 @@ fn hit_button(st: &DialogState, mx: f32, my: f32) -> Option<&'static str> {
         Some("primary")
     } else if !st.info_only && st.secondary_rect.contains(mx, my) {
         Some("secondary")
+    } else if st.closable && st.close_rect.contains(mx, my) {
+        Some("close")
     } else {
         None
     }
@@ -408,6 +428,18 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
     st.card = card;
     st.primary_rect = primary;
     st.secondary_rect = secondary;
+    if st.closable {
+        st.close_rect = Rect::new(w - 44.0, 12.0, w - 12.0, 44.0);
+        widgets::button(
+            paint,
+            p,
+            st.close_rect,
+            widgets::icon::CLOSE,
+            widgets::Variant::Ghost,
+            State::from_flags(st.hover == Some("close"), st.pressed == Some("close"), true),
+            BUTTON_FONT,
+        );
+    }
     if !st.info_only {
         widgets::button(
             paint,

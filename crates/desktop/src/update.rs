@@ -10,7 +10,7 @@ use std::time::Duration;
 
 /// The repository this binary was built from (a fork updates from itself).
 pub const BUILT_REPO: &str = env!("SOUNDMINI_REPO");
-pub const ASSET: &str = "soundmini-player-x86_64-pc-windows-msvc.exe";
+pub const ASSET: &str = "soundmini-player-installer-x86_64-pc-windows-msvc.exe";
 
 pub fn repo() -> String {
     std::env::var("SOUNDMINI_REPO")
@@ -75,11 +75,7 @@ pub fn latest_release() -> Result<Release> {
         .and_then(|a| a.as_array())
         .cloned()
         .unwrap_or_default();
-    let asset = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))
-        .or_else(|| assets.first())
-        .ok_or_else(|| anyhow!("the release has no assets"))?;
+    let asset = player_asset(&assets).ok_or_else(|| anyhow!("the release has no {ASSET}"))?;
     let asset_url = asset
         .get("browser_download_url")
         .and_then(|u| u.as_str())
@@ -92,6 +88,13 @@ pub fn latest_release() -> Result<Release> {
         asset_url,
         size,
     })
+}
+
+/// Only the exact name: another asset of the release is another program.
+fn player_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    assets
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))
 }
 
 /// Download the release asset into `<exe>.new`, replacing any older leftover.
@@ -127,7 +130,7 @@ pub fn swap_in_new_exe() -> bool {
     }
 }
 
-fn swap_exe(current: &Path) -> bool {
+pub fn swap_exe(current: &Path) -> bool {
     let new = paths::new_next_to(current);
     if !new.is_file() {
         return false;
@@ -184,6 +187,22 @@ mod tests {
         assert!(!is_newer("v0.1.1", "0.1.1"));
         assert!(!is_newer("0.1.0", "0.1.1"));
         assert!(is_newer("0.2", "0.1.9"));
+    }
+
+    #[test]
+    fn the_update_takes_the_player_asset_only() {
+        let host =
+            serde_json::json!({"name": "soundmini-host-installer-x86_64-pc-windows-msvc.exe"});
+        let player = serde_json::json!({"name": ASSET});
+        assert_eq!(player_asset(&[host.clone(), player.clone()]), Some(&player));
+        assert_eq!(player_asset(&[host]), None);
+        // The release workflow must publish the name this client looks for.
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        let artifact = ASSET.trim_end_matches("-x86_64-pc-windows-msvc.exe");
+        assert!(
+            workflow.contains(&format!("artifact: {artifact}\n"))
+                || workflow.contains(&format!("artifact: {artifact}\r\n"))
+        );
     }
 
     #[test]

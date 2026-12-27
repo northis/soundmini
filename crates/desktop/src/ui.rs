@@ -247,6 +247,12 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     // from an interrupted start is applied and the new exe takes over.
     update::cleanup_old_exe();
     update::resume_pending_swap();
+    if !install::is_installed_copy() {
+        if let Some(existing) = install::find_install() {
+            offer_existing(&existing);
+            return Ok(());
+        }
+    }
     if win::is_second_instance_waiting() {
         // The callback (`--uri`) or a user launch found a running copy.
         for _ in 0..10 {
@@ -3217,6 +3223,54 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} МБ", bytes as f64 / MB as f64)
     } else {
         format!("{:.2} ГБ", bytes as f64 / (1024 * MB) as f64)
+    }
+}
+
+/// The installer runs, but the player is already installed: start that copy when
+/// it is not older, else update or remove it.
+fn offer_existing(existing: &install::Install) {
+    use crate::dialog::{choose, info, Answer};
+    let fail = |title: &str, err: String| {
+        info(None, title, &err, "ОК");
+    };
+    let launch = |exe: &std::path::Path| {
+        if let Err(err) = std::process::Command::new(exe).spawn() {
+            fail("Не удалось запустить Soundmini Player", err.to_string());
+        }
+    };
+    let ours = update::current_version();
+    let installed = install::installed_version(existing);
+    if !update::is_newer(ours, &installed) {
+        let message = if update::is_newer(&installed, ours) {
+            format!("Установлена версия {installed}. Она новее версии установщика ({ours}). Запустить установленную версию?")
+        } else {
+            format!("Эта версия ({installed}) уже установлена. Запустить её?")
+        };
+        let title = "Soundmini Player уже установлен";
+        if choose(title, &message, "Запустить", "Закрыть") == Answer::Primary {
+            launch(&existing.exe);
+        }
+        return;
+    }
+    let message = format!("Установлена версия {installed}. Версия установщика: {ours}.");
+    match choose(
+        "Soundmini Player уже установлен",
+        &message,
+        "Обновить",
+        "Удалить",
+    ) {
+        Answer::Primary => {
+            win::close_running();
+            match install::install_into(&existing.dir, ours) {
+                Ok(exe) => launch(&exe),
+                Err(err) => fail("Не удалось обновить Soundmini Player", err.to_string()),
+            }
+        }
+        // Asks to confirm and what to do with the settings.
+        Answer::Secondary => {
+            run_uninstall(false, false);
+        }
+        Answer::Closed => {}
     }
 }
 

@@ -54,7 +54,7 @@ jobs:
             artifact: soundmini-host-installer
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: soundmini-player
+            artifact: soundmini-player-installer
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             artifact: soundmini-srv
@@ -89,7 +89,7 @@ jobs:
           mkdir -p dist
           ext=""
           if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
-          if [ "${{ matrix.artifact }}" = "soundmini-player" ]; then
+          if [ "${{ matrix.artifact }}" = "soundmini-player-installer" ]; then
             # The desktop client updates itself from this asset name.
             cargo build --release --target "${{ matrix.target }}" -p soundmini-player
             cp "target/${{ matrix.target }}/release/soundmini-player$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
@@ -115,6 +115,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Keep the old player asset name
+        # shortcut: players up to v0.1.33 look for this name and otherwise install
+        # the host utility over themselves; remove when none of them is in use.
+        run: cp dist/soundmini-player-installer-x86_64-pc-windows-msvc.exe dist/soundmini-player-x86_64-pc-windows-msvc.exe
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,11 +134,11 @@ jobs:
           else
             gh release create "$TAG" --title "$TAG" --generate-notes dist/*
           fi
-      - name: Write the installer size for the README badge
+      - name: Write the installer sizes for the README badges
         run: |
           set -euo pipefail
-          size=$(stat -c %s dist/soundmini-host-installer-x86_64-pc-windows-msvc.exe)
-          printf '{"bytes": %s}\n' "$size" > docs/installer-size.json
+          mb() { stat -c %s "dist/soundmini-$1-installer-x86_64-pc-windows-msvc.exe" | awk '{printf "%.1f MB", $1 / 1048576}'; }
+          printf '{"host": "%s", "player": "%s"}\n' "$(mb host)" "$(mb player)" > docs/installer-size.json
           git add docs/installer-size.json
           git commit -m "chore: release post-commit (installer size)" || true
       - name: Remove the consumed release notes
