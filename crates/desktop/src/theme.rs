@@ -13,6 +13,8 @@ pub struct Palette {
     pub border_soft: Color,
     pub accent: Color,
     pub accent_soft: Color,
+    /// Text and icons on the accent colour.
+    pub on_accent: Color,
     pub track: Color,
     pub danger: Color,
 }
@@ -26,8 +28,9 @@ pub fn light() -> Palette {
         muted: Color::hex(0x71717a),
         border: Color::hex(0xd4d4d8),
         border_soft: Color::hex(0xe4e4e7),
-        accent: Color::hex(0x2563eb),
-        accent_soft: Color::hex(0x2563eb).alpha(0.10),
+        accent: Color::hex(0x7c3aed),
+        accent_soft: Color::hex(0x7c3aed).alpha(0.10),
+        on_accent: Color::hex(0xffffff),
         track: Color::hex(0xe4e4e7),
         danger: Color::hex(0xb91c1c),
     }
@@ -42,8 +45,9 @@ pub fn dark() -> Palette {
         muted: Color::hex(0x9a9aa3),
         border: Color::hex(0x303036),
         border_soft: Color::hex(0x27272c),
-        accent: Color::hex(0x5b9dff),
-        accent_soft: Color::hex(0x5b9dff).alpha(0.12),
+        accent: Color::hex(0xa78bfa),
+        accent_soft: Color::hex(0xa78bfa).alpha(0.12),
+        on_accent: Color::hex(0x18181b),
         track: Color::hex(0x303036),
         danger: Color::hex(0xf87171),
     }
@@ -120,6 +124,31 @@ pub fn cycle(preference: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG contrast ratio.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let luminance = |c: Color| {
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn the_accent_is_readable_in_both_themes() {
+        for p in [light(), dark()] {
+            for back in [p.bg, p.panel, p.panel2, p.on_accent] {
+                assert!(contrast(p.accent, back) >= 4.5);
+            }
+        }
+    }
 
     #[test]
     fn colorref_keeps_exact_channels_in_bgr_order() {

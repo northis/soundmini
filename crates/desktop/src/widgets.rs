@@ -63,12 +63,12 @@ pub mod icon {
     pub const VOLUME: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const REFRESH: &str = "\u{E72C}";
-    pub const SYNC: &str = "\u{E895}";
+    /// Two lines that merge into an arrow; drawn turned to the right.
+    pub const SYNC: &str = "\u{EA3C}";
     pub const NOTE: &str = "\u{E8D6}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";
-    pub const DOWNLOAD: &str = "\u{E896}";
     pub const CLOSE: &str = "\u{E711}";
     pub const CHEVRON_DOWN: &str = "\u{E70D}";
     pub const UP: &str = "\u{E74A}";
@@ -114,7 +114,7 @@ pub fn button(
     let text = match state {
         State::Disabled if accent => palette.muted,
         State::Disabled => palette.muted.with_alpha(0.5),
-        _ if accent => Color::hex(0xffffff),
+        _ if accent => palette.on_accent,
         _ if selected => palette.accent,
         _ if variant == Variant::Danger => palette.danger,
         _ => palette.text,
@@ -127,6 +127,10 @@ pub fn button(
             _ => palette.border,
         };
         paint.stroke_round(rect, radius, border, 1.0);
+    }
+    if label == icon::SYNC {
+        paint.icon_turned(label, rect, font_size, text);
+        return;
     }
     if is_icon(label) {
         paint.icon(label, rect, font_size, text);
@@ -225,7 +229,7 @@ pub fn checkbox(paint: &Paint, palette: &Palette, rect: Rect, checked: bool, sta
         let tick = if matches!(state, State::Disabled) {
             palette.muted
         } else {
-            Color::hex(0xffffff)
+            palette.on_accent
         };
         paint.text_center("✓", box_rect, 13.0, DWRITE_FONT_WEIGHT_BOLD, tick);
     }

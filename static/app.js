@@ -1,6 +1,6 @@
-import { Player } from './player.js?v=3.9.1';
-import { CacheManager, formatBytes } from './cache.js?v=3.9.1';
-import { diag, diagClear, diagText, watchAudio } from './diag.js?v=3.9.1';
+import { Player } from './player.js?v=3.9.2';
+import { CacheManager, formatBytes } from './cache.js?v=3.9.2';
+import { diag, diagClear, diagText, watchAudio } from './diag.js?v=3.9.2';
 
 const $ = (id) => document.getElementById(id);
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
@@ -190,8 +190,7 @@ function updateSyncButton() {
   if (!visible) return;
   const available = Boolean(playlist.sync_available);
   button.disabled = !available || Boolean(state.syncTimer);
-  button.title = available ? 'Скачать новые треки из Яндекса' : 'Задайте YANDEX_TOKEN (или API_KEY) и PLAYLIST_URL в .env';
-  button.querySelector('.sync-label').textContent = available ? 'Синхронизировать' : 'Sync недоступен';
+  button.title = available ? 'Синхронизировать: скачать новые треки из Яндекса' : 'Задайте YANDEX_TOKEN (или API_KEY) и PLAYLIST_URL в .env';
 }
 
 async function loadPlaylists({ preserveSelection = false } = {}) {

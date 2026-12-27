@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use windows::core::Interface;
 use windows::core::Result as WinResult;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_SIZE_U,
 };
@@ -464,6 +465,23 @@ impl Paint {
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+    }
+
+    /// Draw a glyph turned 90 degrees clockwise.
+    pub fn icon_turned(&self, glyph: &str, rect: Rect, size: f32, color: Color) {
+        let Some(t) = self.rt() else { return };
+        let (cx, cy) = ((rect.l + rect.r) / 2.0, (rect.t + rect.b) / 2.0);
+        let turned = Matrix3x2 {
+            M11: 0.0,
+            M12: 1.0,
+            M21: -1.0,
+            M22: 0.0,
+            M31: cx + cy,
+            M32: cy - cx,
+        };
+        unsafe { t.SetTransform(&turned) };
+        self.icon(glyph, rect, size, color);
+        unsafe { t.SetTransform(&Matrix3x2::identity()) };
     }
 
     pub fn text_right(

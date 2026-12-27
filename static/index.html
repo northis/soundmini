@@ -18,7 +18,7 @@
       if (meta) meta.content = dark ? '#18181b' : '#f4f4f5';
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=3.9.1">
+  <link rel="stylesheet" href="/static/style.css?v=3.9.2">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon-180.png">
@@ -34,7 +34,7 @@
   <symbol id="icon-shuffle" viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="m4 4 5 5"/></symbol>
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
   <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
-  <symbol id="icon-sync" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15 6L3 15"/><path d="M3 12a9 9 0 0 1 15-6l3 3"/><path d="M3 20v-5h5"/><path d="M21 4v5h-5"/></symbol>
+  <symbol id="icon-sync" viewBox="0 0 24 24"><path d="M3 6h2c5 0 5 6 10 6h6"/><path d="M3 18h2c5 0 5-6 10-6"/><path d="m17 8 4 4-4 4"/></symbol>
   <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
   <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-17.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
   <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
@@ -56,9 +56,8 @@
       <span class="sr-only">Плейлист</span>
       <select id="playlist-select"></select>
     </label>
-    <button id="sync-btn" class="btn primary" type="button" hidden>
+    <button id="sync-btn" class="btn primary" type="button" aria-label="Синхронизировать" hidden>
       <svg class="icon" aria-hidden="true"><use href="#icon-sync"></use></svg>
-      <span class="sync-label">Синхронизировать</span>
     </button>
     <button id="refresh-btn" class="icon-btn" type="button" title="Обновить библиотеку" aria-label="Обновить библиотеку">
       <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>
@@ -221,6 +220,6 @@
 </dialog>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
-<script type="module" src="/static/app.js?v=3.9.1"></script>
+<script type="module" src="/static/app.js?v=3.9.2"></script>
 </body>
 </html>

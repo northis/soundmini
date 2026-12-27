@@ -78,8 +78,10 @@ browser engine and needs no administrator rights.
 3. Select a playlist and play. The player saves each played track to a local
    cache and remembers the track and its position.
 
-The player checks GitHub Releases every hour. The **Update** button downloads
-the new version and restarts the player at the same position.
+The player checks GitHub Releases every hour. You can also start the check in the
+settings. When a new version is available, a button with its number appears in
+the top bar. The button downloads the new version and restarts the player at the
+same position.
 
 The player writes its main events to a log in
 `%LOCALAPPDATA%\Soundmini Player\logs` and deletes log files older than a week.

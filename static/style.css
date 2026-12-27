@@ -8,9 +8,10 @@
   --muted: #71717a;
   --border: #d4d4d8;
   --border-soft: #e4e4e7;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, .10);
-  --cache: rgba(37, 99, 235, .18);
+  --accent: #7c3aed;
+  --accent-soft: rgba(124, 58, 237, .10);
+  --on-accent: #ffffff;
+  --cache: rgba(124, 58, 237, .18);
   --track: #e4e4e7;
   --danger: #b91c1c;
   --row-h: 52px;
@@ -25,9 +26,10 @@
   --muted: #9a9aa3;
   --border: #303036;
   --border-soft: #27272c;
-  --accent: #5b9dff;
-  --accent-soft: rgba(91, 157, 255, .12);
-  --cache: rgba(91, 157, 255, .22);
+  --accent: #a78bfa;
+  --accent-soft: rgba(167, 139, 250, .12);
+  --on-accent: #18181b;
+  --cache: rgba(167, 139, 250, .22);
   --track: #303036;
   --danger: #f87171;
   color-scheme: dark;
@@ -379,7 +381,7 @@ button { cursor: pointer; }
 .player-controls { grid-area: controls; display: flex; align-items: center; gap: 4px; justify-self: center; }
 .play-btn {
   width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 50%;
-  background: var(--accent); color: #fff; padding: 0;
+  background: var(--accent); color: var(--on-accent); padding: 0;
 }
 .play-btn .icon { width: 18px; height: 18px; }
 .play-btn .pause-icon { display: none; }
@@ -511,7 +513,6 @@ button { cursor: pointer; }
   .playlist-picker { grid-area: playlist; min-width: 0; }
   .playlist-picker select { width: 100%; max-width: none; }
   #sync-btn { grid-area: sync; }
-  .sync-label { display: none; }
   #theme-btn { grid-area: theme; }
   #refresh-btn { grid-area: refresh; }
   #settings-btn { grid-area: settings; }

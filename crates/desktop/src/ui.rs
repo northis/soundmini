@@ -36,6 +36,10 @@ const PLAYER_H: f32 = 84.0;
 const HEAD_H: f32 = 30.0;
 const SYNC_H: f32 = 28.0;
 const SCROLLBAR_W: f32 = 12.0;
+/// The playlist menu: a longer list scrolls.
+const MENU_ROWS: usize = 20;
+const MENU_ROW_H: f32 = 28.0;
+const MENU_W: f32 = 340.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -75,6 +79,13 @@ struct Sync {
     until: Option<std::time::Instant>,
 }
 
+/// The open playlist menu.
+struct PlaylistMenu {
+    /// The highlighted row, moved by the pointer and the arrow keys.
+    at: usize,
+    scroll: f32,
+}
+
 pub struct App {
     hwnd: HWND,
     paint: Paint,
@@ -102,8 +113,6 @@ pub struct App {
     pressed_control: Option<&'static str>,
     /// Since when the pointer rests on `hover_control` (delays the tooltip).
     hover_since: std::time::Instant,
-    /// The update button is an icon: the window is too narrow for its label.
-    update_compact: bool,
     /// The control that takes the keyboard. The ring is drawn only after
     /// keyboard use, a mouse click moves the focus without it.
     focus: Option<&'static str>,
@@ -150,8 +159,11 @@ pub struct App {
 
     // ui bits
     settings_open: bool,
+    playlist_menu: Option<PlaylistMenu>,
     update_available: Option<update::Release>,
     update_state: UpdateState,
+    /// The last update check got an answer.
+    update_checked: bool,
     toasts: Vec<(String, std::time::Instant)>,
     version: (String, String),
     server_version: Option<ServerVersion>,
@@ -252,6 +264,7 @@ struct Layout {
     field_text: Rect,
     rows: Vec<(i64, Rect)>,
     settings: Rect,
+    playlist_menu: Rect,
     /// Picture and text of the cover view.
     preview: Rect,
 }
@@ -272,6 +285,7 @@ impl Layout {
             field_text: Layout::empty(),
             rows: Vec::new(),
             settings: Layout::empty(),
+            playlist_menu: Layout::empty(),
             preview: Layout::empty(),
         }
     }
@@ -353,7 +367,6 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         hover_control: None,
         pressed_control: None,
         hover_since: std::time::Instant::now(),
-        update_compact: false,
         focus: None,
         focus_visible: false,
         caret_blink: None,
@@ -383,7 +396,9 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         preview_open: false,
         scroll_drag: None,
         settings_open: false,
+        playlist_menu: None,
         update_available: None,
+        update_checked: false,
         update_state: UpdateState::Idle,
         toasts: Vec::new(),
         version: (version.to_string(), commit.to_string()),
@@ -530,7 +545,9 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         windows::Win32::UI::WindowsAndMessaging::WM_SETFOCUS
         | windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
-            app.borrow_mut().invalidate();
+            let mut app = app.borrow_mut();
+            app.playlist_menu = None;
+            app.invalidate();
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO => {
@@ -691,23 +708,6 @@ fn run_deferred(app: &RefCell<App>, hwnd: HWND, action: Option<DeferredAction>) 
     match action {
         None => {}
         Some(DeferredAction::BrowseFolder) => app.borrow_mut().pending_browse = true,
-        Some(DeferredAction::PlaylistMenu) => {
-            let (x, y) = app.borrow().menu_origin("playlist");
-            let (ids, items): (Vec<i64>, Vec<_>) = {
-                let app = app.borrow();
-                let item = |pl: &Playlist| MenuItem {
-                    // "&" marks an access key in a menu, "&&" is the character.
-                    label: format!("{}\t{}", pl.name.replace('&', "&&"), pl.track_count),
-                    enabled: true,
-                    checked: pl.id == app.playlist_id,
-                };
-                let lists = app.playlists.iter();
-                lists.map(|pl| (pl.id, Some(item(pl)))).unzip()
-            };
-            if let Some(index) = popup_menu(hwnd, x, y, &items) {
-                app.borrow_mut().switch_playlist(ids[index]);
-            }
-        }
         Some(DeferredAction::ThemeMenu) => {
             let (x, y) = app.borrow().menu_origin("theme_menu");
             let current = app.borrow().config.theme.clone();
@@ -730,7 +730,6 @@ fn run_deferred(app: &RefCell<App>, hwnd: HWND, action: Option<DeferredAction>) 
 #[derive(Clone, Copy, PartialEq)]
 enum DeferredAction {
     BrowseFolder,
-    PlaylistMenu,
     ThemeMenu,
 }
 
@@ -781,6 +780,7 @@ impl App {
     fn show_login(&mut self) {
         self.screen = Screen::Login;
         self.settings_open = false;
+        self.playlist_menu = None;
         self.login_pending = false;
         self.login_error = None;
         self.domain_input = self.config.domain.clone();
@@ -1022,6 +1022,7 @@ impl App {
                 }
                 Job::UpdateCheck(release) => {
                     self.update_state = UpdateState::Idle;
+                    self.update_checked = true;
                     self.last_update_check = std::time::Instant::now();
                     match release {
                         Some(release)
@@ -1035,6 +1036,9 @@ impl App {
                 }
                 Job::UpdateError(message) => {
                     self.update_state = UpdateState::Idle;
+                    self.update_checked = false;
+                    // Else the timer repeats the failed check every second.
+                    self.last_update_check = std::time::Instant::now();
                     crate::log::write(&format!("update: check failed: {message}"));
                     self.toast(format!("Не удалось проверить обновления: {message}"));
                 }
@@ -1255,6 +1259,7 @@ impl App {
             }
             self.show_caret();
         }
+        self.point_playlist_menu();
         let over = self.layout.buttons.at(mx, my);
         if over != self.hover_control {
             self.hover_since = std::time::Instant::now();
@@ -1296,8 +1301,19 @@ impl App {
             self.focus_visible = false;
             return;
         }
+        if self.playlist_menu.is_some() {
+            if !self.layout.playlist_menu.contains(mx, my) {
+                self.playlist_menu = None;
+                self.invalidate();
+                return;
+            }
+            self.point_playlist_menu();
+        }
         self.pressed_control = hit;
-        self.focus = hit;
+        // The focus stays on the button that opened the menu.
+        if self.playlist_menu.is_none() {
+            self.focus = hit;
+        }
         self.focus_visible = false;
         match hit {
             Some("seek") => self.seek_drag = Some(Self::slider_ratio(self.layout.seek, mx)),
@@ -1306,7 +1322,7 @@ impl App {
                 self.set_volume(Self::slider_ratio(self.layout.volume, mx));
             }
             Some("scrollbar") => {
-                if let Some(thumb) = self.scroll_thumb() {
+                if let Some(thumb) = self.scroll_thumb(self.playlist_menu.is_some()) {
                     // A press beside the thumb brings its middle to the pointer.
                     let grab = if thumb.contains(mx, my) {
                         my - thumb.t
@@ -1475,7 +1491,8 @@ impl App {
             "desktop_toggle" => self.desktop_shortcut = !self.desktop_shortcut,
             "login_submit" => self.do_login(),
             // Top bar.
-            "playlist" => return Some(DeferredAction::PlaylistMenu),
+            "playlist" => self.open_playlist_menu(),
+            "playlist_menu" => self.pick_playlist(),
             "refresh" => self.start_reload(),
             "sync" => self.start_sync(),
             "sync_hide" => {
@@ -1499,6 +1516,7 @@ impl App {
                 self.rebuild_sorted();
             }
             "update" => self.click_update(),
+            "update_check" => self.start_update_check(),
             "theme" => self.set_theme(theme::cycle(&self.config.theme)),
             "settings" => {
                 self.settings_open = true;
@@ -1853,7 +1871,6 @@ impl App {
             return;
         }
         let Some(release) = self.update_available.clone() else {
-            self.start_update_check();
             return;
         };
         self.update_state = UpdateState::Downloading;
@@ -1923,6 +1940,50 @@ impl App {
         self.load_tracks();
     }
 
+    fn open_playlist_menu(&mut self) {
+        let current = self.playlists.iter().map(|pl| pl.id);
+        let at = current.clone().position(|id| id == self.playlist_id);
+        self.playlist_menu = Some(PlaylistMenu {
+            at: at.unwrap_or(0),
+            scroll: 0.0,
+        });
+        self.move_playlist_menu(0);
+    }
+
+    /// Highlight the row *step* rows away and keep it in view.
+    fn move_playlist_menu(&mut self, step: i32) {
+        let last = self.playlists.len().saturating_sub(1) as i32;
+        let Some(menu) = &mut self.playlist_menu else {
+            return;
+        };
+        menu.at = (menu.at as i32).saturating_add(step).clamp(0, last) as usize;
+        let top = menu.at as f32 * MENU_ROW_H;
+        let lowest = top + MENU_ROW_H - self.layout.playlist_menu.h();
+        let scroll = menu.scroll.min(top).max(lowest);
+        self.scroll_to(true, scroll);
+    }
+
+    /// Highlight the row of the playlist menu under the pointer.
+    fn point_playlist_menu(&mut self) {
+        let (rect, (x, y)) = (self.layout.playlist_menu, self.mouse);
+        let Some(menu) = &mut self.playlist_menu else {
+            return;
+        };
+        if self.scroll_drag.is_none() && rect.contains(x, y) {
+            let row = ((y - rect.t + menu.scroll) / MENU_ROW_H) as usize;
+            menu.at = row.min(self.playlists.len().saturating_sub(1));
+        }
+    }
+
+    /// Close the playlist menu and switch to its highlighted row.
+    fn pick_playlist(&mut self) {
+        let menu = self.playlist_menu.take();
+        let id = menu.and_then(|menu| self.playlists.get(menu.at).map(|pl| pl.id));
+        if let Some(id) = id {
+            self.switch_playlist(id);
+        }
+    }
+
     fn set_theme(&mut self, theme: &str) {
         self.config.theme = theme.to_string();
         let _ = self.config.save();
@@ -1940,6 +2001,12 @@ impl App {
         if self.screen != Screen::Library || self.settings_open {
             return;
         }
+        if let Some(menu) = &self.playlist_menu {
+            self.scroll_to(true, menu.scroll - lines * MENU_ROW_H * 3.0);
+            self.point_playlist_menu();
+            self.invalidate();
+            return;
+        }
         let over_volume = matches!(self.hover_control, Some("volume" | "mute"));
         if self.preview_open && !over_volume {
             return;
@@ -1947,36 +2014,58 @@ impl App {
         if over_volume {
             self.set_volume(self.config.volume + lines * 0.05);
         } else {
-            self.scroll_to(self.scroll - lines * (ROW_H * 0.8));
+            self.scroll_to(false, self.scroll - lines * (ROW_H * 0.8));
         }
         self.invalidate();
     }
 
-    fn scroll_to(&mut self, top: f32) {
-        let content_h = self.sorted.len() as f32 * ROW_H;
-        self.scroll = top.clamp(0.0, (content_h - self.layout.list.h()).max(0.0));
+    /// Visible area, content height and scroll position of the playlist menu
+    /// or of the track list.
+    fn scroll_view(&self, in_menu: bool) -> (Rect, f32, f32) {
+        match self.playlist_menu.as_ref().filter(|_| in_menu) {
+            Some(menu) => (
+                self.layout.playlist_menu,
+                self.playlists.len() as f32 * MENU_ROW_H,
+                menu.scroll,
+            ),
+            None => (
+                self.layout.list,
+                self.sorted.len() as f32 * ROW_H,
+                self.scroll,
+            ),
+        }
+    }
+
+    fn scroll_to(&mut self, in_menu: bool, top: f32) {
+        let (view, content_h, _) = self.scroll_view(in_menu);
+        let scroll = top.clamp(0.0, (content_h - view.h()).max(0.0));
+        match self.playlist_menu.as_mut().filter(|_| in_menu) {
+            Some(menu) => menu.scroll = scroll,
+            None => self.scroll = scroll,
+        }
     }
 
     /// The scroll bar thumb, None when every row fits.
-    fn scroll_thumb(&self) -> Option<Rect> {
-        let list = self.layout.list;
-        let content_h = self.sorted.len() as f32 * ROW_H;
+    fn scroll_thumb(&self, in_menu: bool) -> Option<Rect> {
+        let (list, content_h, scroll) = self.scroll_view(in_menu);
         if content_h <= list.h() {
             return None;
         }
         let h = (list.h() * list.h() / content_h).max(32.0).min(list.h());
-        let t = list.t + self.scroll / (content_h - list.h()) * (list.h() - h);
+        let t = list.t + scroll / (content_h - list.h()) * (list.h() - h);
         Some(Rect::new(list.r - SCROLLBAR_W, t, list.r, t + h))
     }
 
     /// Scroll so that the thumb starts at *top*.
     fn drag_scrollbar(&mut self, top: f32) {
-        let Some(thumb) = self.scroll_thumb() else {
+        let in_menu = self.playlist_menu.is_some();
+        let Some(thumb) = self.scroll_thumb(in_menu) else {
             return;
         };
-        let list = self.layout.list;
-        let hidden = self.sorted.len() as f32 * ROW_H - list.h();
-        self.scroll_to((top - list.t) / (list.h() - thumb.h()).max(1.0) * hidden);
+        let (list, content_h, _) = self.scroll_view(in_menu);
+        let hidden = content_h - list.h();
+        let ratio = (top - list.t) / (list.h() - thumb.h()).max(1.0);
+        self.scroll_to(in_menu, ratio * hidden);
     }
 
     /// Move the selected row by *step* rows and keep it in view.
@@ -1996,7 +2085,7 @@ impl App {
         self.selected = Some(self.tracks[self.sorted[index]].id);
         let top = index as f32 * ROW_H;
         let lowest = top + ROW_H - self.layout.list.h();
-        self.scroll_to(self.scroll.min(top).max(lowest));
+        self.scroll_to(false, self.scroll.min(top).max(lowest));
     }
 
     fn on_char(&mut self, ch: Option<char>) {
@@ -2013,6 +2102,10 @@ impl App {
     /// Handle a key press. *repeat* is true while the key is held down.
     fn on_key(&mut self, vk: u16, repeat: bool) -> Option<DeferredAction> {
         self.invalidate();
+        if self.playlist_menu.is_some() {
+            self.playlist_menu_key(vk, repeat);
+            return None;
+        }
         if self.edit_field_key(vk) {
             return None;
         }
@@ -2086,6 +2179,24 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn playlist_menu_key(&mut self, vk: u16, repeat: bool) {
+        let page = (self.layout.playlist_menu.h() / MENU_ROW_H).max(1.0) as i32;
+        match vk {
+            // Enter, Space.
+            0x0D | 0x20 if !repeat => self.pick_playlist(),
+            // Tab, Escape.
+            0x09 | 0x1B => self.playlist_menu = None,
+            // Page Up, Page Down, End, Home, Up, Down.
+            0x21 => self.move_playlist_menu(-page),
+            0x22 => self.move_playlist_menu(page),
+            0x23 => self.move_playlist_menu(i32::MAX),
+            0x24 => self.move_playlist_menu(-i32::MAX),
+            0x26 => self.move_playlist_menu(-1),
+            0x28 => self.move_playlist_menu(1),
+            _ => {}
+        }
     }
 
     /// Handle an editing key of the focused text field. Returns true when the
@@ -2269,16 +2380,17 @@ impl App {
     }
 
     /// What an icon button does, for the tooltip.
-    fn tooltip(&self, id: &str) -> Option<&'static str> {
-        Some(match id {
+    fn tooltip(&self, id: &str) -> Option<String> {
+        let text = match id {
             "refresh" => "Обновить список",
-            "sync" => "Скачать новые треки из плейлиста",
+            "sync" => "Синхронизировать: скачать новые треки из плейлиста",
             "sync_hide" => "Скрыть",
             "version" | "app_version" | "server_version" => "Открыть релиз на GitHub",
             "app_commit" | "server_commit" => "Открыть коммит на GitHub",
-            "update" if !self.update_compact => return None,
-            "update" if self.update_available.is_some() => "Установить обновление",
-            "update" => "Проверить обновления",
+            "update" => {
+                let release = self.update_available.as_ref()?;
+                return Some(format!("Обновить до версии {}", release.version));
+            }
             "sort_number" => "Сортировать по номеру",
             "sort_dir" if self.config.sort_dir == "asc" => "По возрастанию",
             "sort_dir" => "По убыванию",
@@ -2300,7 +2412,8 @@ impl App {
             "mute" if self.is_muted() => "Включить звук",
             "mute" => "Выключить звук",
             _ => return None,
-        })
+        };
+        Some(text.to_string())
     }
 
     fn draw_tooltip(&self, p: Palette, size: (f32, f32)) {
@@ -2314,7 +2427,7 @@ impl App {
             return;
         };
         let weight = DWRITE_FONT_WEIGHT_NORMAL;
-        let w = self.paint.measure_text(text, 12.0, weight) + 20.0;
+        let w = self.paint.measure_text(&text, 12.0, weight) + 20.0;
         let l = ((rect.l + rect.r - w) / 2.0).clamp(8.0, (size.0 - w - 8.0).max(8.0));
         // Under the control, or above it near the bottom of the window.
         let t = if rect.b + 40.0 < size.1 {
@@ -2325,7 +2438,7 @@ impl App {
         let tip = Rect::new(l, t, l + w, t + 28.0);
         self.paint.fill_round(tip, 6.0, p.panel);
         self.paint.stroke_round(tip, 6.0, p.border, 1.0);
-        self.paint.text_center(text, tip, 12.0, weight, p.text);
+        self.paint.text_center(&text, tip, 12.0, weight, p.text);
     }
 
     fn draw_install(&mut self, p: Palette, size: (f32, f32)) {
@@ -2587,22 +2700,17 @@ impl App {
             ("Исполнитель", "sort_artist"),
         ];
         // Right side: version, update, theme, settings.
-        let mut update_label = match (&self.update_available, self.update_state) {
-            (_, UpdateState::Checking) => "Проверка…".to_string(),
-            (_, UpdateState::Downloading) => "Обновление…".to_string(),
-            (Some(release), _) => format!("Обновить до {}", release.version),
-            _ => "Проверить обновления".to_string(),
-        };
-        let idle = self.update_state == UpdateState::Idle;
-        let variant = if idle && self.update_available.is_some() {
-            Variant::Accent
-        } else {
-            Variant::Default
-        };
+        let downloading = self.update_state == UpdateState::Downloading;
+        let update_label = self.update_available.as_ref().map(|release| {
+            if downloading {
+                "Обновление…".to_string()
+            } else {
+                format!("{} ↓", release.version)
+            }
+        });
         let settings = bar_button(w - 12.0 - 34.0, 34.0);
         let theme_btn = bar_button(settings.l - 8.0 - 34.0, 34.0);
-        // Labels keep their full width. When the window is too narrow for them,
-        // first the playlist shrinks, then the sync and update buttons become icons.
+        // Labels keep their full width; in a narrow window the playlist shrinks.
         let picker_l = 186.0;
         let version = format!("v{}", self.version.0);
         let version_w = self
@@ -2613,27 +2721,23 @@ impl App {
         let sorts_w: f32 = sorts.iter().map(|s| self.label_width(s.0) + 4.0).sum();
         let fixed = 8.0 + 34.0 + 8.0 + sorts_w + 34.0 + 8.0;
         let mut room = theme_btn.l - 8.0 - picker_l - fixed - version_w - 12.0;
-        let mut update_w = self.label_width(&update_label);
-        let mut sync_label = match sync_ready {
-            Some(false) => "Sync недоступен",
-            _ => "Синхронизировать",
-        };
-        let mut sync_w = self.label_width(sync_label);
         if sync_ready.is_some() {
-            if room - update_w - sync_w - 8.0 < 120.0 {
-                sync_label = icon::SYNC;
-                sync_w = 34.0;
-            }
-            room -= sync_w + 8.0;
+            room -= 34.0 + 8.0;
         }
-        self.update_compact = room - update_w < 120.0;
-        if self.update_compact {
-            update_label = icon::DOWNLOAD.to_string();
-            update_w = 34.0;
+        let mut version_r = theme_btn.l - 12.0;
+        if let Some(label) = update_label {
+            let update_w = self.label_width(&label);
+            let update = bar_button(theme_btn.l - 8.0 - update_w, update_w);
+            let idle = self.update_state == UpdateState::Idle;
+            self.draw_button("update", update, &label, (Variant::Accent, 12.0), idle, p);
+            room -= update_w;
+            version_r = update.l - 12.0;
         }
-        let picker_w = (room - update_w).clamp(120.0, 200.0);
-        let update_btn = bar_button(theme_btn.l - 8.0 - update_w, update_w);
-        let picker = bar_button(picker_l, picker_w);
+        let picker = bar_button(picker_l, room.clamp(120.0, 200.0));
+        let menu_t = picker.b + 8.0;
+        let fit = ((h - 8.0 - menu_t) / MENU_ROW_H).max(1.0) as usize;
+        let menu_h = self.playlists.len().min(MENU_ROWS).min(fit) as f32 * MENU_ROW_H;
+        self.layout.playlist_menu = Rect::new(picker.l, menu_t, picker.l + MENU_W, menu_t + menu_h);
         let can_pick = !self.playlists.is_empty();
         self.draw_button(
             "playlist",
@@ -2661,10 +2765,10 @@ impl App {
         let mut x = picker.r + 8.0;
         let icon_style = (Variant::Default, 14.0);
         if let Some(ready) = sync_ready {
-            let sync = bar_button(x, sync_w);
+            let sync = bar_button(x, 34.0);
             let enabled = ready && !self.syncing();
-            let style = (Variant::Accent, 12.0);
-            self.draw_button("sync", sync, sync_label, style, enabled, p);
+            let style = (Variant::Accent, 15.0);
+            self.draw_button("sync", sync, icon::SYNC, style, enabled, p);
             x = sync.r + 8.0;
         }
         let refresh = bar_button(x, 34.0);
@@ -2696,14 +2800,6 @@ impl App {
         };
         self.draw_button("sort_dir", dir, arrow, (Variant::Default, 12.0), true, p);
 
-        self.draw_button(
-            "update",
-            update_btn,
-            &update_label,
-            (variant, 12.0),
-            idle,
-            p,
-        );
         let sun_moon = if theme::is_dark(&self.config.theme) {
             icon::SUN
         } else {
@@ -2711,7 +2807,7 @@ impl App {
         };
         self.draw_button("theme", theme_btn, sun_moon, icon_style, true, p);
         self.draw_button("settings", settings, icon::SETTINGS, icon_style, true, p);
-        let version_l = update_btn.l - 12.0 - version_w;
+        let version_l = version_r - version_w;
         self.draw_link("version", &version, (version_l, 9.0, TOPBAR_H - 9.0), p);
 
         let expired = |sync: &Sync| sync.until.is_some_and(|at| at <= std::time::Instant::now());
@@ -2746,8 +2842,55 @@ impl App {
             self.layout.buttons.clear();
             self.draw_settings(p, w, h);
         }
+        if self.playlist_menu.is_some() {
+            self.layout.buttons.clear();
+            self.draw_playlist_menu(p);
+        }
         self.draw_toasts(p, w, h);
         let _ = size;
+    }
+
+    fn draw_playlist_menu(&mut self, p: Palette) {
+        // The window or the list may have changed.
+        self.scroll_to(true, self.scroll_view(true).2);
+        let Some(menu) = &self.playlist_menu else {
+            return;
+        };
+        let rect = self.layout.playlist_menu;
+        let frame = rect.inset(-4.0, -4.0);
+        self.paint.fill_round(frame, 8.0, p.panel);
+        self.paint.stroke_round(frame, 8.0, p.border, 1.0);
+        self.paint.push_clip(rect);
+        let first = (menu.scroll / MENU_ROW_H) as usize;
+        let rows = self.playlists.iter().enumerate();
+        for (index, playlist) in rows.skip(first).take(MENU_ROWS + 1) {
+            let t = rect.t + index as f32 * MENU_ROW_H - menu.scroll;
+            let row = Rect::new(rect.l, t, rect.r - SCROLLBAR_W, t + MENU_ROW_H);
+            if index == menu.at {
+                self.paint.fill_round(row, 5.0, p.border_soft);
+            }
+            let (weight, color) = if playlist.id == self.playlist_id {
+                (DWRITE_FONT_WEIGHT_SEMI_BOLD, p.accent)
+            } else {
+                (DWRITE_FONT_WEIGHT_NORMAL, p.text)
+            };
+            let name = Rect::new(row.l + 8.0, row.t, row.r - 60.0, row.b);
+            let leading = DWRITE_TEXT_ALIGNMENT_LEADING;
+            self.paint
+                .text(&playlist.name, name, 12.5, weight, color, leading);
+            let count = Rect::new(name.r, row.t, row.r - 8.0, row.b);
+            let normal = DWRITE_FONT_WEIGHT_NORMAL;
+            self.paint.text_right(
+                &playlist.track_count.to_string(),
+                count,
+                12.0,
+                normal,
+                p.muted,
+            );
+        }
+        self.layout.buttons.insert("playlist_menu", rect);
+        self.draw_scrollbar(p, true);
+        self.paint.pop_clip();
     }
 
     fn draw_sync_banner(&mut self, p: Palette, rect: Rect) {
@@ -2990,7 +3133,7 @@ impl App {
             return;
         }
         // The window may have grown.
-        self.scroll_to(self.scroll);
+        self.scroll_to(false, self.scroll);
         self.layout.buttons.insert("tracks", self.layout.list);
         self.paint.push_clip(self.layout.list);
         let list_top = self.layout.list.t;
@@ -3019,7 +3162,12 @@ impl App {
             self.layout.rows.push((track.id, row));
             self.draw_row(p, row, &track, c, is_current);
         }
-        if let Some(thumb) = self.scroll_thumb() {
+        self.draw_scrollbar(p, false);
+        self.paint.pop_clip();
+    }
+
+    fn draw_scrollbar(&mut self, p: Palette, in_menu: bool) {
+        if let Some(thumb) = self.scroll_thumb(in_menu) {
             let (inset, color) = match self.control_state("scrollbar", true) {
                 widgets::State::Normal => (3.0, p.border),
                 widgets::State::Hover => (2.0, p.muted.with_alpha(0.7)),
@@ -3027,11 +3175,10 @@ impl App {
             };
             let bar = thumb.inset(inset, 2.0);
             self.paint.fill_round(bar, bar.w() / 2.0, color);
-            let list = self.layout.list;
+            let (list, ..) = self.scroll_view(in_menu);
             let track = Rect::new(thumb.l, list.t, list.r, list.b);
             self.layout.buttons.insert("scrollbar", track);
         }
-        self.paint.pop_clip();
     }
 
     fn draw_row(&mut self, p: Palette, row: Rect, track: &Track, c: Columns, is_current: bool) {
@@ -3311,6 +3458,13 @@ impl App {
         let usage = paths::cache_dir()
             .map(|d| crate::api::cache_usage(&d) + crate::api::cache_usage(&d.join("covers")))
             .unwrap_or(0);
+        let updates = match (&self.update_available, self.update_state) {
+            (_, UpdateState::Checking) => "Обновления: проверка…".to_string(),
+            (_, UpdateState::Downloading) => "Обновления: загрузка…".to_string(),
+            (Some(release), _) => format!("Обновления: есть версия {}", release.version),
+            _ if self.update_checked => "Обновления: новых версий нет".to_string(),
+            _ => "Обновления".to_string(),
+        };
         let rows = [
             (
                 "theme_menu",
@@ -3330,9 +3484,15 @@ impl App {
                 "Изменить",
                 true,
             ),
+            (
+                "update_check",
+                updates,
+                "Проверить",
+                self.update_state == UpdateState::Idle,
+            ),
         ];
         let open_logs = "Открыть папку";
-        let actions = [rows[0].2, rows[1].2, rows[2].2, open_logs];
+        let actions = [rows[0].2, rows[1].2, rows[2].2, rows[3].2, open_logs];
         let action_w = widgets::button_width(&self.paint, &actions, 12.5, 100.0);
         for (id, label, action, enabled) in rows {
             let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
