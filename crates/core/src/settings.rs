@@ -18,9 +18,13 @@ pub struct WebSettings {
 }
 
 /// Canonicalize, stripping the Windows `\\?\` verbatim prefix so paths compare and join predictably.
+/// A folder that does not exist yet gets the real path of its parent.
 pub(crate) fn resolve(path: &Path) -> PathBuf {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    strip_verbatim(&resolved)
+    match (path.canonicalize(), path.parent(), path.file_name()) {
+        (Ok(resolved), _, _) => strip_verbatim(&resolved),
+        (Err(_), Some(parent), Some(name)) => resolve(parent).join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn strip_verbatim(path: &Path) -> PathBuf {
