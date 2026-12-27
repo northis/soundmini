@@ -246,3 +246,64 @@ fn tracks_with_one_picture_share_the_cover() {
     assert_eq!(scanner.reconcile(false, false).unwrap().updated, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_artist_of_a_track_is_kept() {
+    use soundmini_core::metadata::read_library_metadata;
+    use soundmini_core::sync::TagSpec;
+    use soundmini_core::tags::{apply_sync_tags, tag_with_number, update_missing_tags};
+
+    let dir = std::env::temp_dir().join(format!("soundmini-artists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut frame = vec![0u8; 417];
+    frame[..3].copy_from_slice(&[0xFF, 0xFB, 0x90]);
+    let mp3 = frame.repeat(2);
+    let m4a = include_bytes!("../../desktop/tests/data/tone.m4a");
+    let ogg = include_bytes!("../../desktop/tests/data/tone.ogg");
+    let spec = TagSpec {
+        title: "Title".into(),
+        artists: vec!["First".into(), "Second".into(), "Third".into()],
+        album: String::new(),
+        album_artists: vec![],
+        date: None,
+        track_number: None,
+        // The URL makes an MP3 tag go through one more conversion.
+        url: "https://music.yandex.ru/track/1".into(),
+        lyrics: Some("Song words".into()),
+        cover: None,
+    };
+    // Catches: each artist replaces the one before it, so only the last is left.
+    for (ext, audio) in [("mp3", &mp3[..]), ("m4a", &m4a[..]), ("ogg", &ogg[..])] {
+        let synced = dir.join(format!("synced.{ext}"));
+        std::fs::write(&synced, audio).unwrap();
+        apply_sync_tags(&synced, &spec).unwrap();
+        // A second sync replaces the artists and does not add them again.
+        apply_sync_tags(&synced, &spec).unwrap();
+        // A change of another tag keeps them.
+        tag_with_number(&synced, 7).unwrap();
+        assert_eq!(
+            read_library_metadata(&synced).artists,
+            spec.artists,
+            "{ext}"
+        );
+
+        // The rest of the tag is still there. Only MP3 has a field for the URL.
+        let bytes = std::fs::read(&synced).unwrap();
+        let url = if ext == "mp3" { spec.url.as_str() } else { "" };
+        for text in ["Song words", url].into_iter().filter(|t| !t.is_empty()) {
+            let found = bytes.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(found, "{ext}: {text}");
+        }
+
+        let filled = dir.join(format!("filled.{ext}"));
+        std::fs::write(&filled, audio).unwrap();
+        assert!(update_missing_tags(&filled, &spec).unwrap());
+        assert_eq!(
+            read_library_metadata(&filled).artists,
+            spec.artists,
+            "{ext}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -5,12 +5,35 @@ use crate::sync::{sanitize_component, TagSpec};
 use anyhow::Result;
 use lofty::config::WriteOptions;
 use lofty::file::FileType;
-use lofty::file::TaggedFileExt;
+use lofty::file::{TaggedFile, TaggedFileExt};
 use lofty::id3::v2::{Frame, Id3v2Tag, UrlLinkFrame};
 use lofty::picture::PictureType;
 use lofty::prelude::*;
-use lofty::tag::{ItemKey, Tag, TagType};
+use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use std::path::Path;
+
+/// `push`, unlike `insert_text`, keeps the artists added before.
+fn set_artists(tag: &mut Tag, artists: &[String]) {
+    tag.remove_key(&ItemKey::TrackArtist);
+    for artist in artists {
+        tag.push(TagItem::new(
+            ItemKey::TrackArtist,
+            ItemValue::Text(artist.clone()),
+        ));
+    }
+}
+
+/// An ID3v2 tag is saved as `Id3v2Tag`: lofty writes a generic `Tag` with one
+/// `TPE1` frame per artist, and readers keep only the last of them.
+fn save(tagged: &TaggedFile, path: &Path) -> Result<()> {
+    match tagged.primary_tag() {
+        Some(tag) if tag.tag_type() == TagType::Id3v2 => {
+            Id3v2Tag::from(tag.clone()).save_to_path(path, WriteOptions::default())?
+        }
+        _ => tagged.save_to_path(path, WriteOptions::default())?,
+    }
+    Ok(())
+}
 
 pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
     let mut tagged = lofty::read_from_path(path)?;
@@ -23,10 +46,7 @@ pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
     let is_mp3 = tagged.file_type() == FileType::Mpeg;
     if let Some(tag) = tagged.primary_tag_mut() {
         tag.set_title(spec.title.clone());
-        tag.remove_key(&ItemKey::TrackArtist);
-        for artist in &spec.artists {
-            tag.insert_text(ItemKey::TrackArtist, artist.clone());
-        }
+        set_artists(tag, &spec.artists);
         if !spec.album.is_empty() {
             tag.set_album(spec.album.clone());
         }
@@ -78,7 +98,7 @@ pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
         tagged.remove(TagType::Id3v2);
         tagged.insert_tag(new_tag);
     }
-    tagged.save_to_path(path, WriteOptions::default())?;
+    save(&tagged, path)?;
     Ok(())
 }
 
@@ -101,9 +121,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             .all(|a| a.trim().is_empty())
             && !spec.artists.is_empty()
         {
-            for artist in &spec.artists {
-                tag.insert_text(ItemKey::TrackArtist, artist.clone());
-            }
+            set_artists(tag, &spec.artists);
             changed = true;
         }
         if tag.album().map(|a| a.trim().is_empty()).unwrap_or(true) && !spec.album.is_empty() {
@@ -193,7 +211,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
         }
     }
     if changed {
-        tagged.save_to_path(path, WriteOptions::default())?;
+        save(&tagged, path)?;
     }
     Ok(changed)
 }
@@ -235,6 +253,6 @@ pub fn tag_with_number(path: &Path, number: u32) -> Result<()> {
         tag.set_track(number);
         tagged.insert_tag(tag);
     }
-    tagged.save_to_path(path, WriteOptions::default())?;
+    save(&tagged, path)?;
     Ok(())
 }
