@@ -13,7 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     LoadCursorW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, CS_HREDRAW,
     CS_VREDRAW, HTCAPTION, IDC_ARROW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WNDCLASSEXW, WS_POPUP,
-    WS_VISIBLE,
 };
 
 const CLASS: windows::core::PCWSTR = windows::core::w!("SoundminiPlayerDialog");
@@ -52,7 +51,8 @@ struct DialogState {
     focus_visible: bool,
     paint: Option<Paint>,
     scale: f32,
-    card: Rect,
+    /// The system rounds the corners and draws the border.
+    rounded: bool,
     primary_rect: Rect,
     secondary_rect: Rect,
     close_rect: Rect,
@@ -115,7 +115,7 @@ fn show(
         focus_visible: !info_only,
         paint: None,
         scale: 1.0,
-        card: Rect::default(),
+        rounded: false,
         primary_rect: Rect::default(),
         secondary_rect: Rect::default(),
         close_rect: Rect::default(),
@@ -160,7 +160,7 @@ fn show(
             Default::default(),
             CLASS,
             windows::core::PCWSTR(title_wide.as_ptr()),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             x,
             y,
             w,
@@ -174,6 +174,9 @@ fn show(
             Err(_) => return Answer::Closed,
         }
     };
+    // Before the window shows: the taskbar button takes the icon from it.
+    crate::win::set_window_icon(hwnd);
+    state.borrow_mut().rounded = crate::win::round_corners(hwnd);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         // A popup has no system caption; the window can still be dragged with
@@ -396,11 +399,11 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
         return;
     };
     st.scale = scale;
-    paint.begin(w, h, p.bg);
-    // App-like card on a system-coloured background surface.
-    let card = Rect::new(0.0, 0.0, w, h);
-    paint.fill_round(card, 12.0, p.panel);
-    paint.stroke_round(card, 12.0, p.border, 1.0);
+    paint.begin(w, h, p.panel);
+    if !st.rounded {
+        let edge = Rect::new(0.0, 0.0, w, h).inset(0.5, 0.5);
+        paint.stroke_round(edge, 0.0, p.border, 1.0);
+    }
     paint.text(
         &st.title,
         Rect::new(24.0, 18.0, w - 24.0, 44.0),
@@ -425,7 +428,6 @@ fn draw(st: &mut DialogState, p: &Palette, w: f32, h: f32, scale: f32) {
     } else {
         Rect::new(right - secondary_w, top, right, bottom)
     };
-    st.card = card;
     st.primary_rect = primary;
     st.secondary_rect = secondary;
     if st.closable {

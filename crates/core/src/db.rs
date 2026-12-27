@@ -198,6 +198,10 @@ impl LibraryStore {
             }
             conn.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS tracks_cover_hash ON tracks(cover_hash)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -303,6 +307,20 @@ impl LibraryStore {
         let mut stmt = conn.prepare("SELECT * FROM tracks WHERE playlist_id = ? AND id = ?")?;
         let mut rows = stmt.query_map(params![playlist_id, track_id], row_to_track)?;
         Ok(rows.next().transpose()?)
+    }
+
+    /// Tracks with this cover: the first ones, in case a file is already gone.
+    pub fn tracks_with_cover(&self, cover_hash: &str) -> anyhow::Result<Vec<TrackRow>> {
+        let conn = connect(&self.path)?;
+        let mut stmt = conn.prepare(
+            "SELECT * FROM tracks WHERE cover_hash = ?
+             AND playlist_id IN (SELECT id FROM playlists WHERE missing = 0)
+             ORDER BY id LIMIT 5",
+        )?;
+        let rows = stmt
+            .query_map(params![cover_hash], row_to_track)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn upsert_track(&self, playlist_id: i64, t: &TrackUpsert) -> anyhow::Result<()> {

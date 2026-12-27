@@ -20,7 +20,8 @@ pub struct LibraryMetadata {
     pub format: String,
     pub bitrate_kbps: Option<i64>,
     pub sample_rate_hz: Option<i64>,
-    pub has_cover: bool,
+    /// SHA-256 of the front cover; tracks of one album usually share it.
+    pub cover_hash: Option<String>,
 }
 
 pub fn is_supported_audio(path: &Path) -> bool {
@@ -192,7 +193,7 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
         .extension()
         .map(|e| e.to_string_lossy().to_uppercase())
         .unwrap_or_else(|| "UNKNOWN".to_string());
-    let mut has_cover = false;
+    let mut cover_hash = None;
 
     if let Ok(tagged) = lofty::read_from_path(path) {
         let props = tagged.properties();
@@ -229,7 +230,7 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
             if let Some(d) = tag_text(tag, &[ItemKey::RecordingDate, ItemKey::Year]) {
                 year = year_from_date(&d);
             }
-            has_cover = !tag.pictures().is_empty();
+            cover_hash = front_cover(tag).map(|p| crate::covers::sha256_hex(p.data()));
         }
     }
 
@@ -253,8 +254,13 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
         format,
         bitrate_kbps,
         sample_rate_hz,
-        has_cover,
+        cover_hash,
     }
+}
+
+fn front_cover(tag: &lofty::tag::Tag) -> Option<&lofty::picture::Picture> {
+    let pictures = tag.pictures().iter();
+    pictures.min_by_key(|p| p.pic_type() != PictureType::CoverFront)
 }
 
 /// Read the front cover picture bytes from an audio file.
@@ -263,12 +269,9 @@ pub fn read_cover(path: &Path) -> Result<Option<(Vec<u8>, Option<String>)>> {
     let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
         return Ok(None);
     };
-    let mut pictures: Vec<lofty::picture::Picture> = tag.pictures().to_vec();
-    if pictures.is_empty() {
+    let Some(pic) = front_cover(tag) else {
         return Ok(None);
-    }
-    pictures.sort_by_key(|p| p.pic_type() != PictureType::CoverFront);
-    let pic = &pictures[0];
+    };
     let mime = pic.mime_type().map(|m| m.to_string());
     Ok(Some((pic.data().to_vec(), mime)))
 }

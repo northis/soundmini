@@ -97,6 +97,7 @@ pub fn create_window(
         (width, height)
     };
     center_in_work_area(hwnd, size);
+    set_window_icon(hwnd);
     // Shown only now, so it does not jump from its first position.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -239,6 +240,24 @@ pub fn set_window_icon(hwnd: HWND) {
                 LPARAM(icon.0 as isize),
             );
         }
+    }
+}
+
+/// Let the system round the corners of a window without a caption. Returns
+/// false where it cannot (Windows 10): the window stays square there.
+pub fn round_corners(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    let round = DWMWCP_ROUND;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const _ as *const _,
+            std::mem::size_of_val(&round) as u32,
+        )
+        .is_ok()
     }
 }
 

@@ -343,7 +343,6 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         installed,
     )?;
     let scale = win::dpi_scale(hwnd);
-    win::set_window_icon(hwnd);
     // Title bar in the app's own colours (Win11) or the dark-mode attribute
     // (Win10), the same pair of attributes mainstream apps set.
     let (dark_now, caption, caption_text) = theme::titlebar_colors(&config.theme);

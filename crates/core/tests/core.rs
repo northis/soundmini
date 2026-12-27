@@ -173,3 +173,76 @@ fn folders_are_playlists_without_the_yandex_import() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tracks_with_one_picture_share_the_cover() {
+    use soundmini_core::db::LibraryStore;
+    use soundmini_core::library::LibraryScanner;
+    use soundmini_core::settings::WebSettings;
+    use soundmini_core::sync::TagSpec;
+
+    let dir = std::env::temp_dir().join(format!("soundmini-covers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let music = dir.join("music");
+    let mut frame = vec![0u8; 417];
+    frame[..3].copy_from_slice(&[0xFF, 0xFB, 0x90]);
+    let png = |shade: u8| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb([shade; 3]));
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for (folder, name, cover) in [
+        ("A", "1. X - One.mp3", Some(png(1))),
+        ("A", "2. X - Two.mp3", Some(png(2))),
+        ("A", "3. X - Three.mp3", None),
+        ("B", "1. X - Four.mp3", Some(png(1))),
+    ] {
+        let path = music.join(folder).join(name);
+        std::fs::create_dir_all(music.join(folder)).unwrap();
+        std::fs::write(&path, frame.repeat(2)).unwrap();
+        let spec = TagSpec {
+            title: name.into(),
+            artists: vec!["X".into()],
+            album: "Album".into(),
+            album_artists: vec!["X".into()],
+            date: None,
+            track_number: Some(1),
+            url: String::new(),
+            lyrics: None,
+            cover: cover.map(|bytes| (bytes, "image/png".to_string())),
+        };
+        soundmini_core::tags::apply_sync_tags(&path, &spec).unwrap();
+    }
+    let env = dir.join(".env");
+    std::fs::write(&env, format!("MUSIC_DIR={}\n", music.display())).unwrap();
+    let config = soundmini_core::config::Config::load(Some(&env), true).unwrap();
+    let settings = WebSettings::from_config(&config).unwrap();
+    settings.ensure().unwrap();
+    let store = LibraryStore::new(settings.db_path());
+    store.init().unwrap();
+    let scanner = LibraryScanner::new(settings, store);
+    let hashes = || {
+        let playlists = scanner.store.list_playlists(false).unwrap();
+        let tracks = playlists
+            .iter()
+            .flat_map(|p| scanner.store.tracks_for_playlist(p.id).unwrap());
+        tracks.map(|t| (t.id, t.cover_hash)).collect::<Vec<_>>()
+    };
+    scanner.reconcile(false, false).unwrap();
+    let first = hashes();
+    let hash = first[0].1.clone().unwrap();
+    assert_eq!(first[3].1.as_ref(), Some(&hash));
+    assert!(first[1].1.is_some() && first[1].1.as_ref() != Some(&hash));
+    assert_eq!(first[2].1, None);
+    assert_eq!(scanner.store.tracks_with_cover(&hash).unwrap().len(), 2);
+
+    // A library of an older version has no hashes: one scan adds them.
+    let db = rusqlite::Connection::open(&scanner.store.path).unwrap();
+    db.execute("UPDATE tracks SET cover_hash = NULL", [])
+        .unwrap();
+    assert_eq!(scanner.reconcile(false, false).unwrap().updated, 3);
+    assert_eq!(hashes(), first);
+    assert_eq!(scanner.reconcile(false, false).unwrap().updated, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

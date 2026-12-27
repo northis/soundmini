@@ -1,4 +1,4 @@
-import { diag } from './diag.js?v=3.9.3';
+import { diag } from './diag.js?v=3.9.4';
 /* Audio playback, repeat modes and Media Session integration. */
 
 export class Player {

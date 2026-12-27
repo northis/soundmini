@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
 use serde_json::{json, Value};
 use soundmini_core::config::Config;
-use soundmini_core::covers::{CoverCache, COVER_CACHE_VERSION};
+use soundmini_core::covers::{CoverCache, CoverResult, COVER_CACHE_VERSION};
 use soundmini_core::db::{LibraryStore, PlaylistRow, TrackRow};
 use soundmini_core::library::{LibraryScanner, ScanReport};
 use soundmini_core::settings::WebSettings;
@@ -67,6 +67,15 @@ fn playlist_json(p: &PlaylistRow, sync_available: bool) -> Value {
 
 fn track_json(playlist_id: i64, t: &TrackRow) -> Value {
     let version = urlencoding::encode(&t.etag);
+    // One URL per picture: the clients cache by URL, so an album loads it once.
+    let cover_url = match &t.cover_hash {
+        _ if !t.has_cover => None,
+        Some(hash) => Some(format!("/api/covers/{hash}?v={COVER_CACHE_VERSION}")),
+        None => Some(format!(
+            "/api/playlists/{playlist_id}/tracks/{}/cover?v={COVER_CACHE_VERSION}-{version}",
+            t.id
+        )),
+    };
     json!({
         "id": t.id,
         "number": t.number,
@@ -83,9 +92,7 @@ fn track_json(playlist_id: i64, t: &TrackRow) -> Value {
         "size_bytes": t.size_bytes,
         "etag": t.etag,
         "has_cover": t.has_cover,
-        "cover_url": if t.has_cover {
-            Some(format!("/api/playlists/{playlist_id}/tracks/{}/cover?v={COVER_CACHE_VERSION}-{version}", t.id))
-        } else { None },
+        "cover_url": cover_url,
         "audio_url": format!("/api/playlists/{playlist_id}/tracks/{}/audio?v={version}", t.id),
     })
 }
@@ -528,6 +535,33 @@ async fn cover(
     if track.cover_hash.as_deref() != Some(result.cover_hash.as_str()) {
         let _ = state.store.set_cover_hash(track.id, &result.cover_hash);
     }
+    cover_response(&result)
+}
+
+/// The cover shared by all tracks with this hash.
+async fn shared_cover(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(hash): axum::extract::Path<String>,
+) -> Response {
+    let find = move || {
+        let tracks = state.store.tracks_with_cover(&hash).ok()?;
+        tracks.iter().find_map(|track| {
+            let playlist = state.store.get_playlist(track.playlist_id).ok()??;
+            let path = state.scanner.track_path(&playlist, track).ok()?;
+            let result = state
+                .covers
+                .get(&path, &playlist.folder_name, Some(&hash))?;
+            // The file may have got another cover since the scan.
+            (result.cover_hash == hash).then_some(result)
+        })
+    };
+    match tokio::task::spawn_blocking(find).await.ok().flatten() {
+        Some(result) => cover_response(&result),
+        None => error_response(StatusCode::NOT_FOUND, "Cover not found"),
+    }
+}
+
+fn cover_response(result: &CoverResult) -> Response {
     let bytes = match std::fs::read(&result.path) {
         Ok(b) => b,
         Err(_) => return error_response(StatusCode::NOT_FOUND, "No embedded cover"),
@@ -542,7 +576,7 @@ async fn cover(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
-    if let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", track.etag)) {
+    if let Ok(etag) = HeaderValue::from_str(&format!("\"{}\"", result.cover_hash)) {
         response.headers_mut().insert(header::ETAG, etag);
     }
     response
@@ -1016,6 +1050,7 @@ async fn main() -> Result<()> {
         .route("/api/playlists/:id/refresh", post(refresh_playlist))
         .route("/api/playlists/:id/tracks", get(tracks))
         .route("/api/playlists/:id/tracks/:track_id/cover", get(cover))
+        .route("/api/covers/:hash", get(shared_cover))
         .route(
             "/api/playlists/:id/tracks/:track_id/audio",
             get(audio).head(audio),

@@ -299,17 +299,14 @@ impl LibraryScanner {
             let etag = etag_for_stat(*size, *mtime_ns);
             let old = existing.get(&filename);
             if let Some(old) = old {
-                if !force && old.size_bytes == *size && old.mtime_ns == *mtime_ns {
+                // Older versions stored no hash until the cover was requested.
+                let hashed = !old.has_cover || old.cover_hash.is_some();
+                if !force && hashed && old.size_bytes == *size && old.mtime_ns == *mtime_ns {
                     report.unchanged += 1;
                     continue;
                 }
             }
             let meta = read_library_metadata(file);
-            let cover_hash = if !force && old.map(|o| o.etag.as_str()) == Some(etag.as_str()) {
-                old.and_then(|o| o.cover_hash.clone())
-            } else {
-                None
-            };
             self.store.upsert_track(
                 playlist_id,
                 &TrackUpsert {
@@ -327,8 +324,8 @@ impl LibraryScanner {
                     size_bytes: *size,
                     mtime_ns: *mtime_ns,
                     etag,
-                    has_cover: meta.has_cover,
-                    cover_hash,
+                    has_cover: meta.cover_hash.is_some(),
+                    cover_hash: meta.cover_hash,
                 },
             )?;
             if old.is_none() {
