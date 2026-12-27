@@ -211,28 +211,29 @@ pub struct InitOptions {
     pub yes: bool,
 }
 
-/// The options asked by the full wizard, in order.
-pub fn wizard_keys() -> [&'static str; 11] {
-    [
-        "playlist",
-        "token",
-        "discogs",
-        "cookies",
-        "music-dir",
-        "main-playlist",
-        "backup-dir",
-        "data-dir",
-        "max-downloads",
-        "site-address",
-        "site-port",
-    ]
-}
+/// The options every library needs, in the order the wizard asks them.
+const LIBRARY_KEYS: [&str; 5] = [
+    "music-dir",
+    "data-dir",
+    "backup-dir",
+    "site-address",
+    "site-port",
+];
+
+/// The options of the import from Yandex Music, asked only when it is wanted.
+const IMPORT_KEYS: [&str; 6] = [
+    "playlist",
+    "token",
+    "main-playlist",
+    "max-downloads",
+    "discogs",
+    "cookies",
+];
 
 /// Options that a new version may expect but an older `.env` does not have yet.
 pub fn missing_settings(map: &BTreeMap<String, String>) -> Vec<&'static str> {
     [
         ("MUSIC_DIR", "music-dir"),
-        ("BACKUP_DIR", "backup-dir"),
         ("SOUNDSAVE_BIND_ADDR", "site-address"),
         ("SOUNDSAVE_PORT", "site-port"),
     ]
@@ -274,7 +275,7 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
         }
         "playlist" | "PLAYLIST_URL" => {
             let default = map.get("PLAYLIST_URL").cloned().unwrap_or_default();
-            let value = ask("PLAYLIST_URL", &default)?;
+            let value = ask("Yandex Music playlist URL", &default)?;
             if !value.is_empty() {
                 if !value.contains("music.yandex") || !value.contains("/playlists/") {
                     bail!("not a Yandex Music playlist URL: {value}");
@@ -314,7 +315,10 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
         }
         "music-dir" | "MUSIC_DIR" => {
             let default = map.get("MUSIC_DIR").cloned().unwrap_or_default();
-            let value = ask("Music directory", &default)?;
+            let value = ask(
+                "Music directory (each folder in it is a playlist)",
+                &default,
+            )?;
             if !value.is_empty() {
                 let path = resolve_abs(&value)?;
                 map.insert("MUSIC_DIR".into(), path.to_string_lossy().to_string());
@@ -322,7 +326,7 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
         }
         "backup-dir" | "BACKUP_DIR" => {
             let default = map.get("BACKUP_DIR").cloned().unwrap_or_default();
-            let value = ask("Backup directory", &default)?;
+            let value = ask("Backup directory (optional)", &default)?;
             if !value.is_empty() {
                 let path = resolve_abs(&value)?;
                 map.insert("BACKUP_DIR".into(), path.to_string_lossy().to_string());
@@ -330,15 +334,18 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
         }
         "data-dir" | "DATA_DIR" => {
             let default = map.get("DATA_DIR").cloned().unwrap_or_default();
-            let value = ask("Data directory (database, covers)", &default)?;
+            let value = ask("Data directory (database, covers; optional)", &default)?;
             if !value.is_empty() {
                 let path = resolve_abs(&value)?;
                 map.insert("DATA_DIR".into(), path.to_string_lossy().to_string());
             }
         }
         "main-playlist" | "MAIN_PLAYLIST" => {
-            let default = map.get("MAIN_PLAYLIST").cloned().unwrap_or_default();
-            let value = ask("Main playlist folder name", &default)?;
+            let default = map
+                .get("MAIN_PLAYLIST")
+                .cloned()
+                .unwrap_or_else(|| "Main".to_string());
+            let value = ask("Folder for the imported tracks", &default)?;
             if !value.is_empty() {
                 map.insert("MAIN_PLAYLIST".into(), value);
             }
@@ -546,9 +553,16 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
             env_file.display()
         );
     }
-    // Whole wizard: every option one by one.
-    for key in wizard_keys() {
+    for key in LIBRARY_KEYS {
         prompt_for(key, &mut map, &mode)?;
+    }
+    let imports = map.contains_key("PLAYLIST_URL");
+    if crate::ask_yes("Import tracks from a Yandex Music playlist?", imports)? {
+        for key in IMPORT_KEYS {
+            prompt_for(key, &mut map, &mode)?;
+        }
+    } else {
+        map.remove("PLAYLIST_URL");
     }
     write_env_file(env_file, &map)?;
     eprintln!("Configuration saved to {}.", env_file.display());

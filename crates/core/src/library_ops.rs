@@ -157,8 +157,10 @@ pub async fn run_tags(
     lyrics: bool,
     limit: Option<usize>,
 ) -> Result<TagsSummary> {
-    let (token, _playlist_url) = config.require_yandex()?;
-    let client = YandexClient::new(&token)?;
+    let Some(token) = &config.yandex_token else {
+        bail!("YANDEX_TOKEN (or API_KEY) is not set");
+    };
+    let client = YandexClient::new(token)?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(target_dir)?
         .flatten()
         .map(|e| e.path())

@@ -368,7 +368,7 @@ async fn playlists(State(state): State<Arc<AppState>>) -> Response {
     };
     json_no_store(json!({
         "playlists": rows.iter().map(|p| playlist_json(p, state.sync_available)).collect::<Vec<_>>(),
-        "main_playlist": state.settings.main_playlist_name(),
+        "main_playlist": state.settings.import.then(|| state.settings.main_playlist_name()),
         "sync_available": state.sync_available,
     }))
 }
@@ -969,13 +969,12 @@ async fn main() -> Result<()> {
     let report =
         tokio::task::spawn_blocking(move || scan_scanner.reconcile(false, false)).await??;
     eprintln!(
-        "Web library: music={}, main playlist={:?}, sync={}",
+        "Web library: music={}, import from Yandex Music: {}",
         settings.music_dir.display(),
-        settings.main_playlist_name(),
-        if config.yandex_token.is_some() && config.playlist_url.is_some() {
-            "configured"
-        } else {
-            "not configured"
+        match (settings.import, config.yandex_token.is_some()) {
+            (false, _) => "off".to_string(),
+            (true, true) => format!("into {:?}", settings.main_playlist_name()),
+            (true, false) => "YANDEX_TOKEN is not set".to_string(),
         }
     );
     eprintln!(

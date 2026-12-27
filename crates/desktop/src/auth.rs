@@ -5,8 +5,8 @@ pub const SCHEME: &str = "soundmini";
 
 /// Browser URL that starts the login: Access asks the user to log in, then the
 /// server answers with a redirect to `soundmini://callback?token=...`.
-pub fn login_url(domain: &str) -> String {
-    format!("https://{}/api/app-login", domain.trim_end_matches('/'))
+pub fn login_url(base_url: &str) -> String {
+    format!("{base_url}/api/app-login")
 }
 
 /// Open *url* in a private window of the default browser. A browser whose switch

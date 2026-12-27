@@ -4,7 +4,7 @@ use crate::db::{LibraryStore, PlaylistRow, TrackRow, TrackUpsert};
 use crate::metadata::{
     etag_for_stat, is_supported_audio, natural_key, read_library_metadata, track_number,
 };
-use crate::settings::WebSettings;
+use crate::settings::{resolve, WebSettings};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -44,10 +44,6 @@ pub struct LibraryScanner {
     lock: Mutex<()>,
 }
 
-fn resolve(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
 impl LibraryScanner {
     pub fn new(settings: WebSettings, store: LibraryStore) -> LibraryScanner {
         LibraryScanner {
@@ -65,7 +61,7 @@ impl LibraryScanner {
         let mut active: HashSet<String> = HashSet::new();
         for (folder_name, path, name) in self.discover_playlists() {
             active.insert(folder_name.clone());
-            let syncable = path == self.settings.target_dir;
+            let syncable = self.settings.import && path == self.settings.target_dir;
             let playlist_id = self.store.upsert_playlist(&folder_name, &name, syncable)?;
             report.playlists += 1;
             if let Err(err) = self.scan_playlist(
@@ -102,7 +98,7 @@ impl LibraryScanner {
             playlists: 1,
             ..Default::default()
         };
-        let syncable = path == self.settings.target_dir;
+        let syncable = self.settings.import && path == self.settings.target_dir;
         let playlist_id = self
             .store
             .upsert_playlist(folder_name, &name, syncable)
@@ -126,7 +122,7 @@ impl LibraryScanner {
 
     fn playlist_target(&self, folder_name: &str) -> Result<(PathBuf, String), LibraryError> {
         if folder_name == "." {
-            if self.settings.is_multi_playlist() {
+            if self.settings.import && self.settings.is_multi_playlist() {
                 return Err(LibraryError(
                     "MUSIC_DIR is the library root; specify a playlist folder instead".into(),
                 ));
@@ -210,6 +206,16 @@ impl LibraryScanner {
             playlists.push((name.clone(), resolved, name));
         }
         playlists.sort_by_key(|a| natural_key(&a.2));
+        // Without the import, tracks beside the folders are a playlist too.
+        let root = &self.settings.music_dir;
+        let loose = |p: PathBuf| p.is_file() && is_supported_audio(&p);
+        let has_loose = std::fs::read_dir(root)
+            .is_ok_and(|entries| entries.flatten().any(|entry| loose(entry.path())));
+        if !self.settings.import && has_loose {
+            let name = root.file_name().map(|n| n.to_string_lossy().to_string());
+            let name = name.unwrap_or_else(|| "Library".into());
+            playlists.push((".".to_string(), root.clone(), name));
+        }
         playlists
     }
 
@@ -241,6 +247,10 @@ impl LibraryScanner {
             }
             let p = entry.path();
             if p.is_dir() {
+                // These folders are playlists themselves.
+                if folder_name == "." && self.settings.is_multi_playlist() {
+                    continue;
+                }
                 report.warnings.push(format!(
                     "{}/{name}: nested directories are ignored",
                     path.file_name()

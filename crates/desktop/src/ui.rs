@@ -4,7 +4,7 @@
 use crate::api::{Api, Playlist, ServerVersion, SyncJob, Track};
 use crate::audio::AudioEngine;
 use crate::auth;
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::covers::{self, Cover, CoverImage, Covers, Kind};
 use crate::install;
 use crate::paint::{Color, Paint, Rect};
@@ -54,6 +54,8 @@ enum Job {
     Tracks(i64, Vec<Track>),
     TracksFailed(String),
     TokenChanged,
+    /// Does the server at this address open without a login?
+    ServerOpen(String, Result<bool>),
     UpdateCheck(Option<update::Release>),
     UpdateError(String),
     UpdateDownloaded,
@@ -127,6 +129,8 @@ pub struct App {
     domain_input: String,
     domain_cursor: widgets::TextCursor,
     login_pending: bool,
+    /// The first request to the server is on its way.
+    connecting: bool,
     logged_in_email: Option<String>,
     login_error: Option<String>,
 
@@ -374,6 +378,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         domain_input: config.domain.clone(),
         domain_cursor: widgets::TextCursor::new(),
         login_pending: false,
+        connecting: false,
         logged_in_email: None,
         login_error: None,
         playlists: Vec::new(),
@@ -1014,6 +1019,7 @@ impl App {
                 }
                 Job::Sync(job) => self.sync_progress(job),
                 Job::ServerVersion(version) => self.server_version = Some(version),
+                Job::ServerOpen(domain, open) => self.server_answered(&domain, open),
                 Job::TokenChanged => {
                     crate::log::write("login: done");
                     self.config = Config::load_default();
@@ -1546,7 +1552,7 @@ impl App {
                     std::thread::spawn(move || win::shell_open(&dir.to_string_lossy()));
                 }
             }
-            // Changing the domain requires a re-login.
+            // Another server can need another login.
             "domain_edit" => self.show_login(),
             "logout" => self.logout(),
             // Track list and player bar.
@@ -1809,15 +1815,9 @@ impl App {
     }
 
     fn do_login(&mut self) {
-        let domain = self
-            .domain_input
-            .trim()
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/')
-            .to_string();
+        let domain = config::server_address(&self.domain_input);
         if domain.is_empty() {
-            self.login_error = Some("Укажите домен сервиса".to_string());
+            self.login_error = Some("Укажите адрес сервера".to_string());
             return;
         }
         self.config.domain = domain.clone();
@@ -1826,11 +1826,38 @@ impl App {
         let _ = self.config.save();
         self.api.apply(&self.config);
         self.login_error = None;
+        self.connecting = true;
+        let api = self.api.clone();
+        let hwnd: isize = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            send_job(hwnd, Job::ServerOpen(domain, api.is_open()));
+            win::wake(hwnd, win::WM_SMP_DATA);
+        });
+    }
+
+    /// A server in a trusted network has no login; else the browser opens it.
+    fn server_answered(&mut self, domain: &str, open: Result<bool>) {
+        self.connecting = false;
+        if self.screen != Screen::Login || domain != self.config.domain {
+            return;
+        }
+        match open {
+            Ok(true) => self.after_install_or_login(),
+            // The token must not travel without HTTPS.
+            Ok(false) if self.config.base_url().starts_with("http://") => {
+                self.login_error = Some("По этому адресу нет сервера Soundmini.".to_string());
+            }
+            Ok(false) => self.login_in_browser(),
+            Err(err) => self.login_error = Some(format!("Нет связи с сервером. {err}")),
+        }
+    }
+
+    fn login_in_browser(&mut self) {
         let waiting = std::mem::replace(&mut self.login_pending, true);
 
         // The browser returns the token through `soundmini://callback`, handled
         // by `--uri`.
-        let url = auth::login_url(&domain);
+        let url = auth::login_url(&self.config.base_url());
         // Off the UI thread: the shell may pump messages while the App is borrowed.
         std::thread::spawn(move || auth::open_login(&url));
         if !waiting {
@@ -2617,7 +2644,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text_wrap(
-            "Войдите через браузер, чтобы получить доступ к библиотеке",
+            "Укажите адрес сервера. Если нужен вход, откроется браузер",
             Rect::new(card.l + 76.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -2625,7 +2652,7 @@ impl App {
         );
         let label = Rect::new(card.l + 24.0, card.t + 96.0, card.r - 24.0, card.t + 116.0);
         self.paint.text(
-            "Домен сервиса",
+            "Адрес сервера",
             label,
             12.0,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -2633,7 +2660,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         let field = Rect::new(card.l + 24.0, card.t + 120.0, card.r - 24.0, card.t + 158.0);
-        self.draw_field("domain_field", field, "sound.example.com", false, p);
+        self.draw_field("domain_field", field, "192.168.0.1:8765", false, p);
         if let Some(err) = self.login_error.clone() {
             self.paint.text_wrap(
                 &err,
@@ -2655,17 +2682,19 @@ impl App {
         let ok = Rect::new(card.l + 24.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
         // The browser window may be closed without a login, so the button stays
         // enabled while the app waits.
-        let label = if self.login_pending {
+        let label = if self.connecting {
+            "Подключение…"
+        } else if self.login_pending {
             "Открыть браузер ещё раз"
         } else {
-            "Войти через браузер"
+            "Подключиться"
         };
         self.draw_button(
             "login_submit",
             ok,
             label,
             (Variant::Accent, 14.0),
-            !self.domain_input.trim().is_empty(),
+            !self.connecting && !self.domain_input.trim().is_empty(),
             p,
         );
     }
@@ -3480,7 +3509,7 @@ impl App {
             ),
             (
                 "domain_edit",
-                format!("Домен: {}", self.config.domain),
+                format!("Сервер: {}", self.config.domain),
                 "Изменить",
                 true,
             ),
@@ -3528,7 +3557,7 @@ impl App {
             Some(email) if !email.is_empty() => format!("Вошёл как {email}"),
             _ => match self.config.token {
                 Some(_) => "Вошёл".to_string(),
-                None => "Не вошёл".to_string(),
+                None => "Вход не нужен".to_string(),
             },
         };
         self.paint.text(

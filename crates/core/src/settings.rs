@@ -12,10 +12,13 @@ pub struct WebSettings {
     pub host: String,
     pub port: u16,
     pub main_playlist: Option<String>,
+    /// Tracks are imported from a Yandex Music playlist into `target_dir`.
+    /// Without it every folder of `music_dir` is an ordinary playlist.
+    pub import: bool,
 }
 
 /// Canonicalize, stripping the Windows `\\?\` verbatim prefix so paths compare and join predictably.
-fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     strip_verbatim(&resolved)
 }
@@ -33,12 +36,11 @@ impl WebSettings {
     pub fn from_config(config: &Config) -> Result<WebSettings> {
         let music_dir = resolve(&config.music_dir);
         let target_dir = resolve(&config.target_dir);
-        let data_dir = resolve(
-            &config
-                .data_dir
-                .clone()
-                .unwrap_or_else(|| target_dir.join(".soundsave")),
-        );
+        let import = config.playlist_url.is_some();
+        let data_dir =
+            resolve(&config.data_dir.clone().unwrap_or_else(|| {
+                if import { &target_dir } else { &music_dir }.join(".soundsave")
+            }));
         // The target folder may not exist yet; compare the resolved parent then.
         let music_check = music_dir
             .canonicalize()
@@ -67,6 +69,7 @@ impl WebSettings {
             host: config.web_host.clone(),
             port: config.web_port,
             main_playlist: config.main_playlist.clone(),
+            import,
         })
     }
 
@@ -79,7 +82,7 @@ impl WebSettings {
     }
 
     pub fn is_multi_playlist(&self) -> bool {
-        self.target_dir != self.music_dir
+        !self.import || self.target_dir != self.music_dir
     }
 
     pub fn main_playlist_name(&self) -> String {
@@ -102,7 +105,7 @@ impl WebSettings {
         if !self.music_dir.is_dir() {
             bail!("MUSIC_DIR is not a directory: {}", self.music_dir.display());
         }
-        if self.target_dir != self.music_dir {
+        if self.import && self.target_dir != self.music_dir {
             if self.target_dir.parent() != Some(self.music_dir.as_path()) {
                 bail!("TARGET_DIR must be an immediate subfolder of MUSIC_DIR");
             }

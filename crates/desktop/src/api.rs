@@ -185,6 +185,15 @@ impl Api {
         self.get_json("/api/playlists")
     }
 
+    /// Does the server let this client in? An error means there is no connection.
+    pub fn is_open(&self) -> Result<bool> {
+        match self.playlists() {
+            Ok(_) => Ok(true),
+            Err(err) if err.to_string().starts_with("network:") => Err(err),
+            Err(_) => Ok(false),
+        }
+    }
+
     pub fn tracks(&self, playlist_id: i64) -> Result<TracksResponse> {
         self.get_json(&format!("/api/playlists/{playlist_id}/tracks"))
     }

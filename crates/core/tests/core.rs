@@ -131,3 +131,45 @@ fn sync_date_tag_roundtrips_for_mp3() {
     assert_eq!(read_library_metadata(&path).year, Some(2001));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn folders_are_playlists_without_the_yandex_import() {
+    use soundmini_core::config::Config;
+    use soundmini_core::db::LibraryStore;
+    use soundmini_core::library::LibraryScanner;
+    use soundmini_core::settings::WebSettings;
+
+    let dir = std::env::temp_dir().join(format!("soundmini-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let music = dir.join("music");
+    for folder in ["Rock", "Jazz"] {
+        std::fs::create_dir_all(music.join(folder)).unwrap();
+    }
+    let env = dir.join(".env");
+    let scan = |extra: &str| {
+        let text = format!("MUSIC_DIR={}\nMAIN_PLAYLIST=Main\n{extra}", music.display());
+        std::fs::write(&env, text).unwrap();
+        let config = Config::load(Some(&env), true).unwrap();
+        let settings = WebSettings::from_config(&config).unwrap();
+        settings.ensure().unwrap();
+        let store = LibraryStore::new(settings.db_path());
+        store.init().unwrap();
+        let scanner = LibraryScanner::new(settings, store);
+        scanner.reconcile(false, false).unwrap();
+        let rows = scanner.store.list_playlists(false).unwrap();
+        let rows = rows.into_iter().map(|p| (p.folder_name, p.syncable));
+        rows.collect::<Vec<_>>()
+    };
+    let row = |name: &str, syncable| (name.to_string(), syncable);
+    assert_eq!(scan(""), [row("Jazz", false), row("Rock", false)]);
+    assert!(!music.join("Main").exists());
+    // Tracks beside the folders are not lost.
+    std::fs::write(music.join("a.mp3"), b"abc").unwrap();
+    assert!(scan("").contains(&row(".", false)));
+    let import = "PLAYLIST_URL=https://music.yandex.ru/users/u/playlists/3\n";
+    assert_eq!(
+        scan(import),
+        [row("Main", true), row("Jazz", false), row("Rock", false)]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

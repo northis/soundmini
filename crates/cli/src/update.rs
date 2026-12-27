@@ -914,6 +914,7 @@ fn render_compose_with(
         }
         "    secrets:\n      - yandex_token".to_string()
     } else {
+        let _ = std::fs::remove_file(&token_path);
         String::new()
     };
     let secrets_top = if token.is_some() {

@@ -547,6 +547,10 @@ async fn check_keys(env_file: &std::path::Path) -> Result<()> {
     let mut to_replace: Vec<&'static str> = Vec::new();
 
     match config.yandex_token.as_deref() {
+        None if config.playlist_url.is_none() => println!(
+            "{} not used (no playlist to import)",
+            style::heading("Yandex Music:")
+        ),
         None => {
             println!(
                 "{} {}",

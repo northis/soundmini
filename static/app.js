@@ -1,6 +1,6 @@
-import { Player } from './player.js?v=3.9.2';
-import { CacheManager, formatBytes } from './cache.js?v=3.9.2';
-import { diag, diagClear, diagText, watchAudio } from './diag.js?v=3.9.2';
+import { Player } from './player.js?v=3.9.3';
+import { CacheManager, formatBytes } from './cache.js?v=3.9.3';
+import { diag, diagClear, diagText, watchAudio } from './diag.js?v=3.9.3';
 
 const $ = (id) => document.getElementById(id);
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
@@ -178,8 +178,8 @@ function renderMainPlaylist(data) {
   if (main) main.textContent = data.main_playlist || '—';
   if (!stateLabel) return;
   const ready = Boolean(data.sync_available);
-  stateLabel.textContent = ready ? 'настроена' : 'не настроена';
-  stateLabel.title = ready ? '' : 'Задайте YANDEX_TOKEN (или API_KEY) и PLAYLIST_URL в .env';
+  stateLabel.textContent = ready ? 'настроена' : (data.main_playlist ? 'не настроена' : 'выключена');
+  stateLabel.title = ready || !data.main_playlist ? '' : 'Задайте YANDEX_TOKEN (или API_KEY) в .env';
 }
 
 function updateSyncButton() {

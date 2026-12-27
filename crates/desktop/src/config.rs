@@ -9,7 +9,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// Domain of the service part, e.g. `sound.ups.baby` (no scheme).
+    /// Address of the server: `sound.example.com`, `192.168.0.1:8765` or a URL.
     pub domain: String,
     /// `dpapi:<base64>` of the CF_Authorization JWT.
     pub token: Option<String>,
@@ -139,7 +139,12 @@ impl Config {
     }
 
     pub fn base_url(&self) -> String {
-        format!("https://{}", self.domain.trim().trim_end_matches('/'))
+        let address = self.domain.trim().trim_end_matches('/');
+        if address.contains("://") {
+            return address.to_string();
+        }
+        let scheme = if is_local(address) { "http" } else { "https" };
+        format!("{scheme}://{address}")
     }
 
     pub fn playback(&self, playlist_id: i64) -> Option<&PlaybackState> {
@@ -155,6 +160,39 @@ impl Config {
             },
         );
     }
+}
+
+/// An address as the user typed or pasted it, without the path. `http://` stays
+/// only where it can be meant: a public name without a port is served by HTTPS.
+pub fn server_address(input: &str) -> String {
+    let input = input.trim();
+    let (scheme, rest) = match input.split_once("://") {
+        Some((scheme, rest)) => (scheme.to_lowercase(), rest),
+        None => (String::new(), input),
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let keep = match scheme.as_str() {
+        "http" => is_local(host) || host.contains(':'),
+        "https" => is_local(host),
+        _ => false,
+    };
+    if keep && !host.is_empty() {
+        format!("{scheme}://{host}")
+    } else {
+        host.to_string()
+    }
+}
+
+/// An IP address or a name that only a local network knows: no HTTPS there.
+fn is_local(address: &str) -> bool {
+    if address.starts_with('[') {
+        return true;
+    }
+    let host = address.split(':').next().unwrap_or_default().to_lowercase();
+    let suffixes = [".local", ".lan", ".home", ".internal", ".home.arpa"];
+    host.parse::<std::net::Ipv4Addr>().is_ok()
+        || !host.contains('.')
+        || suffixes.iter().any(|suffix| host.ends_with(suffix))
 }
 
 /// Full local path for an API URL from the server (`/api/...`).
@@ -178,6 +216,34 @@ mod tests {
         assert_eq!(loaded.theme, "system");
         assert_eq!(loaded.cache_limit_mb, 2048);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_scheme_follows_the_address() {
+        let url = |input: &str| {
+            let domain = server_address(input);
+            let config = Config {
+                domain,
+                ..Default::default()
+            };
+            config.base_url()
+        };
+        assert_eq!(url("192.168.0.1:8080"), "http://192.168.0.1:8080");
+        assert_eq!(url("nas:8765"), "http://nas:8765");
+        assert_eq!(url("[fd00::1]:8765"), "http://[fd00::1]:8765");
+        assert_eq!(
+            url(" HTTP://10.0.0.2:8765/?track=1 "),
+            "http://10.0.0.2:8765"
+        );
+        assert_eq!(url("https://10.0.0.2"), "https://10.0.0.2");
+        assert_eq!(url("sound.example.com/"), "https://sound.example.com");
+        assert_eq!(url("http://sound.example.com"), "https://sound.example.com");
+        assert_eq!(
+            url("sound.example.com:444"),
+            "https://sound.example.com:444"
+        );
+        assert_eq!(url("http://a.example.com:80"), "http://a.example.com:80");
+        assert_eq!(server_address("https://"), "");
     }
 
     #[test]
