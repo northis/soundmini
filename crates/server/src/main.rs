@@ -791,7 +791,7 @@ fn async_stream(
         if remaining <= 0 {
             return None;
         }
-        let mut buf = vec![0u8; 64 * 1024.min(remaining as usize)];
+        let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
         use tokio::io::AsyncReadExt;
         match file.read(&mut buf).await {
             Ok(0) => None,
@@ -968,6 +968,35 @@ pub fn print_version() {
     println!("source: https://github.com/{}", env!("CARGO_PKG_REPO"));
 }
 
+fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/login", get(login))
+        .route("/favicon.ico", get(favicon_ico))
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/sw.js", get(service_worker))
+        .route("/static/*path", get(static_file))
+        .route("/api/health", get(health))
+        .route("/api/version", get(version))
+        .route("/api/app-login", get(app_login))
+        .route("/api/playlists", get(playlists))
+        .route("/api/diag", post(diag))
+        .route("/api/refresh", post(refresh))
+        .route("/api/playlists/:id/refresh", post(refresh_playlist))
+        .route("/api/playlists/:id/tracks", get(tracks))
+        .route("/api/playlists/:id/tracks/:track_id/cover", get(cover))
+        .route("/api/covers/:hash", get(shared_cover))
+        .route(
+            "/api/playlists/:id/tracks/:track_id/audio",
+            get(audio).head(audio),
+        )
+        .route("/api/playlists/:id/sync", post(start_sync).get(sync_status))
+        .layer(middleware::from_fn(require_write_middleware))
+        .fallback(fallback)
+        .with_state(state)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--version" || a == "-V") {
@@ -1033,39 +1062,15 @@ async fn main() -> Result<()> {
         running: Arc::new(Mutex::new(None)),
     });
 
-    let app = Router::new()
-        .route("/", get(index))
-        .route("/login", get(login))
-        .route("/favicon.ico", get(favicon_ico))
-        .route("/favicon.svg", get(favicon_svg))
-        .route("/manifest.webmanifest", get(manifest))
-        .route("/sw.js", get(service_worker))
-        .route("/static/*path", get(static_file))
-        .route("/api/health", get(health))
-        .route("/api/version", get(version))
-        .route("/api/app-login", get(app_login))
-        .route("/api/playlists", get(playlists))
-        .route("/api/diag", post(diag))
-        .route("/api/refresh", post(refresh))
-        .route("/api/playlists/:id/refresh", post(refresh_playlist))
-        .route("/api/playlists/:id/tracks", get(tracks))
-        .route("/api/playlists/:id/tracks/:track_id/cover", get(cover))
-        .route("/api/covers/:hash", get(shared_cover))
-        .route(
-            "/api/playlists/:id/tracks/:track_id/audio",
-            get(audio).head(audio),
-        )
-        .route("/api/playlists/:id/sync", post(start_sync).get(sync_status))
-        .layer(middleware::from_fn(require_write_middleware))
-        .fallback(fallback)
-        .with_state(state);
-
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("Listening on http://{addr}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, router(state)).await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod api_tests;
 
 #[cfg(test)]
 mod tests {

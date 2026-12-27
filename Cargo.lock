@@ -1904,6 +1904,7 @@ dependencies = [
  "serde_json",
  "soundmini-core",
  "tokio",
+ "tower",
  "urlencoding",
 ]
 

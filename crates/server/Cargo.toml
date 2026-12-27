@@ -27,3 +27,6 @@ futures-core = "0.3"
 [package.metadata.winres]
 ProductName = "Soundmini Server"
 FileDescription = "Soundmini web player and API"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
