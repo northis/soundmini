@@ -61,11 +61,12 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
 Схема — фолбэк sitehub для не-веб клиентов (см. README sitehub, раздел
 «Клиенты кроме браузера: Access и фолбэк»).
 
-- Клиент открывает системный браузер на `https://<домен>/login`.
+- Клиент открывает системный браузер на `https://<домен>/api/app-login`.
+  Окно приватное (инкогнито); если ключ браузера неизвестен — обычное.
 - Логин идёт в отдельном профиле/инкогнито, чтобы не влиять на сайт и PWA.
-- После входа Access возвращает в приложение по URI-схеме:
-  `soundmini://callback?token=<CF_Authorization>` (через
-  `/__app/callback`, привязка схемы к сайту — на стороне sitehub).
+- После входа Access пропускает запрос к серверу Soundmini, и тот отвечает
+  `302 soundmini://callback?token=<CF_Authorization>`. Правила Traefik не
+  нужны: `redirectRegex` не умеет подставлять cookie в редирект.
 - Схема `soundmini://` регистрируется установщиком в реестре
   (`HKCU\Software\Classes\soundmini`), без элевации.
 - Клиент сохраняет `CF_Authorization` в DPAPI и шлёт её в запросах:
@@ -149,9 +150,6 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
 
 ## Подтверждено по коду
 
-- sitehub callback: `/__app/callback?redirect=<scheme>://callback` →
-  `302 <scheme>://callback?token=<CF_Authorization>`; схема привязана к
-  `Host(...)` конкретного сайта.
 - Email: JWT payload содержит `email`, верификатор его уже читает.
 - Обновление хоста: `rename → .old`, `.new` на место, `.old` при следующем
   старте; `SOUNDMINI_REPO` вшивается в CI.
@@ -165,7 +163,7 @@ Cloudflare Access) либо по VPN-адресу. Клиент ходит на 
 
 - URI-схема: **`soundmini://`** (решение; при регистрации в реестре —
   `HKCU\Software\Classes\soundmini`), возврат — `soundmini://callback`.
-  От неё зависит шаблон sitehub. У хостовой утилиты схемы нет — конфликта
+  У хостовой утилиты схемы нет — конфликта
   имён не будет.
 - Имя и пути — **Soundmini Player** (решение), чтобы не пересекаться с
   хостовой утилитой Soundmini.

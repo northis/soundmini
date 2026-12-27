@@ -3,17 +3,70 @@
 /// The URI scheme the installer registers; Access returns to `soundmini://callback`.
 pub const SCHEME: &str = "soundmini";
 
-/// Browser URL that starts the Access login and brings the token back:
-/// sitehub answers `/__app/callback?redirect=soundmini://callback?...` with a
-/// 302 to `soundmini://callback?token=<CF_Authorization>` (Traefik keeps the
-/// other query parameters of the request).
-pub fn login_url(domain: &str, state: &str) -> String {
-    format!(
-        "https://{}/__app/callback?redirect={}://callback&state={}",
-        domain.trim_end_matches('/'),
-        SCHEME,
-        state
-    )
+/// Browser URL that starts the login: Access asks the user to log in, then the
+/// server answers with a redirect to `soundmini://callback?token=...`.
+pub fn login_url(domain: &str) -> String {
+    format!("https://{}/api/app-login", domain.trim_end_matches('/'))
+}
+
+/// Open *url* in a private window of the default browser. A browser whose switch
+/// is unknown, or which does not start, gets the page in an ordinary window.
+pub fn open_login(url: &str) {
+    let private = default_browser().and_then(|exe| {
+        let switch = private_switch(&exe)?;
+        let mut browser = std::process::Command::new(exe);
+        browser.arg(switch).arg(url).spawn().ok()
+    });
+    if private.is_some() {
+        return;
+    }
+    let url = windows::core::HSTRING::from(url);
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &url,
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// The program Windows starts for https links.
+fn default_browser() -> Option<String> {
+    use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE};
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let found = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            windows::core::w!("https"),
+            None,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    found.ok().ok()?;
+    let end = buf.iter().position(|&c| c == 0)?;
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+/// The switch that opens a private window. Windows has no common way to ask for
+/// one, so each browser family is listed.
+fn private_switch(exe: &str) -> Option<&'static str> {
+    let path = exe.to_lowercase();
+    match path.rsplit('\\').next()? {
+        "chrome.exe" | "chromium.exe" | "brave.exe" | "vivaldi.exe" => Some("--incognito"),
+        // These two have common file names, so the folder must match too.
+        "browser.exe" if path.contains("\\yandex") => Some("--incognito"),
+        "launcher.exe" if path.contains("\\opera") => Some("--private"),
+        "opera.exe" => Some("--private"),
+        "msedge.exe" => Some("--inprivate"),
+        "firefox.exe" | "librewolf.exe" | "waterfox.exe" => Some("-private-window"),
+        _ => None,
+    }
 }
 
 /// Pull `token` out of a `soundmini://callback?token=...` URI.
@@ -153,10 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn login_url_points_at_the_sitehub_callback() {
-        let url = login_url("sound.ups.baby", "http://127.0.0.1:47632");
-        assert!(
-            url.starts_with("https://sound.ups.baby/__app/callback?redirect=soundmini://callback")
-        );
+    fn private_switch_follows_the_browser() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert_eq!(private_switch(chrome), Some("--incognito"));
+        let yandex = r"C:\Users\me\AppData\Local\Yandex\YandexBrowser\Application\browser.exe";
+        assert_eq!(private_switch(yandex), Some("--incognito"));
+        let edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\MSEDGE.EXE";
+        assert_eq!(private_switch(edge), Some("--inprivate"));
+        // An unknown program must not get a switch it may misread.
+        assert_eq!(private_switch(r"C:\Tools\browser.exe"), None);
     }
 }

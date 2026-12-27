@@ -521,6 +521,10 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             app.borrow_mut().on_timer();
             LRESULT(0)
         }
+        win::WM_SMP_LOGIN_FAILED => {
+            app.borrow_mut().login_returned_nothing();
+            LRESULT(0)
+        }
         win::WM_SMP_WAKE | win::WM_SMP_DATA => {
             app.borrow_mut().on_timer();
             LRESULT(0)
@@ -1578,28 +1582,32 @@ impl App {
             return;
         }
         self.config.domain = domain.clone();
+        // Wait for a new token; an old one may belong to another domain.
+        self.config.clear_token();
         let _ = self.config.save();
         self.api.apply(&self.config);
         self.login_error = None;
         let waiting = std::mem::replace(&mut self.login_pending, true);
 
-        // The browser opens the sitehub callback; Access returns the token
-        // through `soundmini://callback`, handled by `--uri`.
-        let state = nonce();
-        let url = auth::login_url(&domain, &state);
+        // The browser returns the token through `soundmini://callback`, handled
+        // by `--uri`.
+        let url = auth::login_url(&domain);
         // Off the UI thread: the shell may pump messages while the App is borrowed.
-        std::thread::spawn(move || unsafe {
-            windows::Win32::UI::Shell::ShellExecuteW(
-                None,
-                windows::core::w!("open"),
-                windows::core::PCWSTR(wide_u16(&url).as_ptr()),
-                windows::core::PCWSTR::null(),
-                windows::core::PCWSTR::null(),
-                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-            );
-        });
+        std::thread::spawn(move || auth::open_login(&url));
         if !waiting {
             self.swing_to_login();
+        }
+    }
+
+    /// The browser called the app back, but without a token.
+    fn login_returned_nothing(&mut self) {
+        if self.screen == Screen::Login {
+            self.login_pending = false;
+            self.login_error = Some(
+                "Браузер не передал данные входа. Возможно, сервер Soundmini нужно обновить."
+                    .to_string(),
+            );
+            self.invalidate();
         }
     }
 
@@ -3210,19 +3218,6 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{:.2} ГБ", bytes as f64 / (1024 * MB) as f64)
     }
-}
-
-fn nonce() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("{millis:x}")
-}
-
-fn wide_u16(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Uninstall from the command line (`soundmini-player uninstall`).

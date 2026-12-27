@@ -46,12 +46,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(rest) = args.iter().position(|a| a == "--uri") {
         if let Some(uri) = args.get(rest + 1) {
-            if let Some(token) = auth::parse_callback(uri) {
-                let _ = store_token_from_callback(&token);
-                // A running window picks the token up on its next frame.
-                let _ = win::post_uri_received();
-                return;
-            }
+            let saved = auth::parse_callback(uri)
+                .is_some_and(|token| store_token_from_callback(&token).is_ok());
+            win::post_uri_received(saved);
         }
         return;
     }

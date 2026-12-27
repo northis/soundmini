@@ -165,6 +165,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/sw.js') return;
+  // The desktop login: its redirect carries a token and must not be cached.
+  if (url.pathname === '/api/app-login') return;
 
   if (url.pathname.startsWith('/api/')) {
     if (url.pathname.endsWith('/audio')) {

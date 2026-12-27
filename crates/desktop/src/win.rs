@@ -2,7 +2,6 @@
 //! the wake-up message the `--uri` callback sends to a running window.
 
 use anyhow::Result;
-use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -11,10 +10,10 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, FindWindowW, GetMessageW, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-    IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW, WNDCLASS_STYLES, WS_CAPTION,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_VISIBLE,
+    CreateWindowExW, DispatchMessageW, FindWindowW, GetMessageW, IsIconic, LoadCursorW,
+    PostMessageW, RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_HREDRAW,
+    CS_VREDRAW, IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW, WNDCLASS_STYLES, WS_CAPTION,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowThreadProcessId};
 
@@ -25,7 +24,8 @@ pub const WM_SMP_WAKE: u32 = WM_APP + 1;
 /// Posted by background threads when new data is ready to draw.
 pub const WM_SMP_DATA: u32 = WM_APP + 2;
 
-static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+/// The browser returned from the login without a token.
+pub const WM_SMP_LOGIN_FAILED: u32 = WM_APP + 3;
 
 pub fn use_per_monitor_dpi() {
     unsafe {
@@ -79,7 +79,7 @@ pub fn create_window(
             Default::default(),
             CLASS_NAME,
             title,
-            style | WS_VISIBLE,
+            style,
             100,
             100,
             width,
@@ -90,18 +90,26 @@ pub fn create_window(
             None,
         )?
     };
-    if resizable {
-        fit_to_work_area(hwnd);
+    let size = if resizable {
+        let scale = dpi_scale(hwnd);
+        ((1180.0 * scale) as i32, (740.0 * scale) as i32)
+    } else {
+        (width, height)
+    };
+    center_in_work_area(hwnd, size);
+    // Shown only now, so it does not jump from its first position.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
     }
-    MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
     Ok(hwnd)
 }
 
 /// Smallest client layout of the library screen, in DIPs.
 const MIN_SIZE: (f32, f32) = (960.0, 480.0);
 
-/// Size the main window in DIPs (1180 x 740) and centre it on the screen.
-fn fit_to_work_area(hwnd: HWND) {
+/// Give the window its *size* in pixels, or less when the screen is smaller,
+/// and centre it on the screen without the taskbar.
+fn center_in_work_area(hwnd: HWND, size: (i32, i32)) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
     };
@@ -116,10 +124,9 @@ fn fit_to_work_area(hwnd: HWND) {
         if found.is_err() {
             return;
         }
-        let scale = dpi_scale(hwnd);
         let (area_w, area_h) = (area.right - area.left, area.bottom - area.top);
-        let w = ((1180.0 * scale) as i32).min(area_w);
-        let h = ((740.0 * scale) as i32).min(area_h);
+        let w = size.0.min(area_w);
+        let h = size.1.min(area_h);
         let _ = SetWindowPos(
             hwnd,
             None,
@@ -349,15 +356,6 @@ fn windows_build() -> u32 {
     info.build
 }
 
-pub fn main_hwnd() -> Option<HWND> {
-    let value = MAIN_HWND.load(Ordering::Relaxed);
-    if value == 0 {
-        None
-    } else {
-        Some(HWND(value as *mut _))
-    }
-}
-
 /// Wake the UI from a background thread (the handle as a plain integer so the
 /// value can cross the thread boundary).
 pub fn wake(hwnd: isize, message: u32) {
@@ -398,7 +396,9 @@ pub fn activate_existing() -> bool {
     if let Ok(found) = hwnd {
         if !found.0.is_null() {
             unsafe {
-                let _ = ShowWindow(found, SW_RESTORE);
+                if IsIconic(found).as_bool() {
+                    let _ = ShowWindow(found, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(found);
                 let _ = PostMessageW(found, WM_SMP_WAKE, WPARAM(0), LPARAM(0));
             }
@@ -410,7 +410,9 @@ pub fn activate_existing() -> bool {
     if let Ok(found) = hwnd {
         if !found.0.is_null() {
             unsafe {
-                let _ = ShowWindow(found, SW_RESTORE);
+                if IsIconic(found).as_bool() {
+                    let _ = ShowWindow(found, SW_RESTORE);
+                }
                 let _ = SetForegroundWindow(found);
             }
             return true;
@@ -438,11 +440,18 @@ pub fn close_running() {
     }
 }
 
-pub fn post_uri_received() -> Result<()> {
-    if let Some(hwnd) = main_hwnd() {
-        wake(hwnd.0 as isize, WM_SMP_WAKE);
+/// The browser called back in a separate process: bring the running window to
+/// the front and tell it whether a token came.
+pub fn post_uri_received(token_saved: bool) {
+    activate_existing();
+    if let Ok(found) = unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) } {
+        let message = if token_saved {
+            WM_SMP_WAKE
+        } else {
+            WM_SMP_LOGIN_FAILED
+        };
+        wake(found.0 as isize, message);
     }
-    Ok(())
 }
 
 /// Client-relative point → screen coordinates.
