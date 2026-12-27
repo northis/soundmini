@@ -27,6 +27,8 @@ pub struct Config {
     pub positions: std::collections::HashMap<String, PlaybackState>,
     /// The last update check outcome, for the corner button.
     pub pending_update: Option<String>,
+    /// Write the main events to the log files.
+    pub logs: bool,
 }
 
 impl Default for Config {
@@ -46,6 +48,7 @@ impl Default for Config {
             last_playlist: None,
             positions: Default::default(),
             pending_update: None,
+            logs: true,
         }
     }
 }

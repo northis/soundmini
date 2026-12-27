@@ -63,6 +63,8 @@ pub mod icon {
     pub const VOLUME: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const REFRESH: &str = "\u{E72C}";
+    pub const SYNC: &str = "\u{E895}";
+    pub const NOTE: &str = "\u{E8D6}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";

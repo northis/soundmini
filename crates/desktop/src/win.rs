@@ -454,6 +454,22 @@ pub fn post_uri_received(token_saved: bool) {
     }
 }
 
+/// Open a page or a folder with the program Windows has for it. The shell may
+/// pump messages, so call this off the UI thread.
+pub fn shell_open(target: &str) {
+    let target = windows::core::HSTRING::from(target);
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &target,
+            None,
+            None,
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// Client-relative point → screen coordinates.
 pub fn client_to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
     let mut point = windows::Win32::Foundation::POINT { x, y };

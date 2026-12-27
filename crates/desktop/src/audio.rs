@@ -187,8 +187,18 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
         if output.is_none() {
             *output = OutputStreamBuilder::open_default_stream().ok();
         }
-        let mixer = output.as_ref()?.mixer();
-        let mut decoder = open(path)?;
+        let Some(output) = output.as_ref() else {
+            crate::log::write("playback failed: no audio output device");
+            return None;
+        };
+        let mixer = output.mixer();
+        let Some(mut decoder) = open(path) else {
+            crate::log::write(&format!(
+                "playback failed: cannot decode {}",
+                path.display()
+            ));
+            return None;
+        };
         let duration = decoder
             .total_duration()
             .map(|d| d.as_secs_f64())

@@ -81,6 +81,30 @@ pub struct TracksResponse {
     pub playlist: Option<Playlist>,
 }
 
+/// Progress of a playlist sync on the server.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SyncJob {
+    pub state: String,
+    pub total: u64,
+    pub completed: u64,
+    pub current_artist: String,
+    pub current_title: String,
+    pub added: u64,
+    pub limit_reached: bool,
+    pub error: Option<String>,
+}
+
+/// Build of the server, with the links to its repository.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ServerVersion {
+    pub tag: String,
+    pub tag_url: String,
+    pub short: String,
+    pub commit_url: String,
+}
+
 pub struct Api {
     client: reqwest::blocking::Client,
     cookie: Mutex<Option<String>>,
@@ -118,7 +142,12 @@ impl Api {
 
     fn request(&self, method: &str, url: &str) -> reqwest::blocking::RequestBuilder {
         let mut builder = match method {
-            "POST" => self.client.post(url),
+            // The server takes a write only with this header.
+            "POST" => self
+                .client
+                .post(url)
+                .header("X-Soundsave-Request", "1")
+                .header(reqwest::header::CONTENT_LENGTH, "0"),
             _ => self.client.get(url),
         };
         builder = builder.header("X-Requested-With", "XMLHttpRequest");
@@ -129,13 +158,24 @@ impl Api {
     }
 
     fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        self.send_json("GET", path)
+    }
+
+    fn send_json<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str) -> Result<T> {
         let base = self.base.lock().unwrap().clone();
         let url = format!("{base}{path}");
         let response = self
-            .request("GET", &url)
+            .request(method, &url)
             .send()
             .map_err(|err| anyhow!("network: {err}"))?;
-        check_status(&response)?;
+        if let Err(err) = check_status(&response) {
+            // The server explains a refusal in `detail`.
+            let body = response.json::<serde_json::Value>().unwrap_or_default();
+            return Err(match body["detail"].as_str() {
+                Some(detail) => anyhow!("{err}: {detail}"),
+                None => err,
+            });
+        }
         response
             .json::<T>()
             .map_err(|err| anyhow!("bad JSON from {path}: {err}"))
@@ -147,6 +187,18 @@ impl Api {
 
     pub fn tracks(&self, playlist_id: i64) -> Result<TracksResponse> {
         self.get_json(&format!("/api/playlists/{playlist_id}/tracks"))
+    }
+
+    pub fn start_sync(&self, playlist_id: i64) -> Result<SyncJob> {
+        self.send_json("POST", &format!("/api/playlists/{playlist_id}/sync"))
+    }
+
+    pub fn sync_status(&self, playlist_id: i64) -> Result<SyncJob> {
+        self.get_json(&format!("/api/playlists/{playlist_id}/sync"))
+    }
+
+    pub fn server_version(&self) -> Result<ServerVersion> {
+        self.get_json("/api/version")
     }
 
     /// Stream a whole track to `dest` (the `?download=1` body).

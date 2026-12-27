@@ -20,17 +20,7 @@ pub fn open_login(url: &str) {
     if private.is_some() {
         return;
     }
-    let url = windows::core::HSTRING::from(url);
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            &url,
-            None,
-            None,
-            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
-    }
+    crate::win::shell_open(url);
 }
 
 /// The program Windows starts for https links.

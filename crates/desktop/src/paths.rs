@@ -35,6 +35,15 @@ pub fn cache_dir() -> Result<PathBuf> {
     Ok(local_appdata()?.join("cache"))
 }
 
+/// Thumbnails of the track covers.
+pub fn covers_dir() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("covers"))
+}
+
+pub fn logs_dir() -> Result<PathBuf> {
+    Ok(local_appdata()?.join("logs"))
+}
+
 pub fn config_file() -> Result<PathBuf> {
     Ok(appdata()?.join("config.json"))
 }

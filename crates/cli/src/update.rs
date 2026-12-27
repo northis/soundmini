@@ -76,7 +76,8 @@ fn docker(args: &[&str], capture: bool) -> Result<(bool, String)> {
 fn docker_for(args: &[&str], capture: bool, seconds: u64) -> Result<(bool, String)> {
     // The Docker CLI can block for a long time while the daemon is starting; longer
     // operations (pull, compose up on a big library) get their own timeout.
-    let output = docker_with_timeout(args, seconds)?;
+    // Without *capture* the output goes to the console as docker writes it.
+    let output = docker_with_timeout(args, capture, seconds)?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -84,18 +85,18 @@ fn docker_for(args: &[&str], capture: bool, seconds: u64) -> Result<(bool, Strin
     )
     .trim()
     .to_string();
-    if !capture && !text.is_empty() {
-        eprintln!("{text}");
-    }
     Ok((output.status.success(), text))
 }
 
-fn docker_with_timeout(args: &[&str], seconds: u64) -> Result<std::process::Output> {
-    let mut child = std::process::Command::new("docker")
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
+fn docker_with_timeout(args: &[&str], capture: bool, seconds: u64) -> Result<std::process::Output> {
+    let mut command = std::process::Command::new("docker");
+    command.args(args);
+    if capture {
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    }
+    let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(_status) = child.try_wait()? {
@@ -560,12 +561,10 @@ fn hand_start_to_new_exe(env_file: &Path, tag: &str, quiet: bool) -> Result<()> 
     if quiet {
         cmd.arg("--quiet");
     }
-    // Start the new binary detached so it finishes this update (container start,
-    // install check) even after this process exits.
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    // In this console and to the end: the user sees the pull and any error.
+    if !cmd.status()?.success() {
+        bail!("the container was not updated. Run `soundmini start` to try again.");
+    }
     Ok(())
 }
 

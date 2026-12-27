@@ -38,6 +38,19 @@ pub const fn commit() -> &'static str {
     }
 }
 
+/// GitHub page of this build's release.
+pub fn release_url() -> String {
+    format!(
+        "https://github.com/{BUILT_REPO}/releases/tag/v{}",
+        current_version()
+    )
+}
+
+/// GitHub page of the commit this build was made from.
+pub fn commit_url() -> String {
+    format!("https://github.com/{BUILT_REPO}/commit/{}", commit())
+}
+
 /// Numeric comparison of dot-separated versions, ignoring a leading `v`.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     fn parts(tag: &str) -> Vec<u64> {

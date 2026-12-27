@@ -2,6 +2,7 @@
 //! One HwndRenderTarget, solid brushes by color, text through DirectWrite.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use windows::core::Interface;
 use windows::core::Result as WinResult;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -88,7 +89,7 @@ pub struct Paint {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
     target: Option<ID2D1HwndRenderTarget>,
-    bits: RefCell<Vec<(u64, ID2D1Bitmap)>>,
+    bits: RefCell<HashMap<u64, ID2D1Bitmap>>,
 }
 
 impl Paint {
@@ -100,7 +101,7 @@ impl Paint {
             factory,
             dwrite,
             target: None,
-            bits: RefCell::new(Vec::new()),
+            bits: RefCell::new(HashMap::new()),
         })
     }
 
@@ -163,7 +164,7 @@ impl Paint {
                     })
                     .is_err()
             } {
-                self.target = None;
+                self.drop_target();
             }
         }
     }
@@ -181,13 +182,18 @@ impl Paint {
         if let Some(t) = &self.target {
             if unsafe { t.EndDraw(None, None) }.is_err() {
                 // Device lost: drop it, the next frame recreates the target.
-                self.target = None;
+                self.drop_target();
             }
         }
     }
 
     pub fn drop_target(&mut self) {
         self.target = None;
+        self.drop_bitmaps();
+    }
+
+    /// Free the uploaded bitmaps; the ones still drawn are uploaded again.
+    pub fn drop_bitmaps(&self) {
         self.bits.borrow_mut().clear();
     }
 
@@ -480,7 +486,7 @@ impl Paint {
 
     /// Upload RGBA pixels as a bitmap, keyed by the caller's cache id.
     pub fn upload_rgba(&self, key: u64, w: u32, h: u32, rgba: &[u8]) -> bool {
-        if self.bits.borrow().iter().any(|(id, _)| *id == key) {
+        if self.bits.borrow().contains_key(&key) {
             return true;
         }
         let Some(t) = self.rt() else { return false };
@@ -510,25 +516,18 @@ impl Paint {
             )
         } {
             Ok(bitmap) => {
-                self.bits.borrow_mut().push((key, bitmap));
+                self.bits.borrow_mut().insert(key, bitmap);
                 true
             }
             Err(_) => false,
         }
     }
 
-    pub fn draw_rgba(&self, key: u64, rect: Rect, w: u32, h: u32, rgba: &[u8]) {
+    pub fn draw_rgba(&self, key: u64, rect: Rect, (w, h, rgba): (u32, u32, &[u8]), opacity: f32) {
         if !self.upload_rgba(key, w, h, rgba) {
             return;
         }
-        let (Some(t), Some(b)) = (
-            self.rt(),
-            self.bits
-                .borrow()
-                .iter()
-                .find(|(id, _)| *id == key)
-                .map(|(_, b)| b.clone()),
-        ) else {
+        let (Some(t), Some(b)) = (self.rt(), self.bits.borrow().get(&key).cloned()) else {
             return;
         };
         // Linear sampling skips source pixels on a strong downscale (jagged
@@ -540,7 +539,7 @@ impl Paint {
             dc.DrawBitmap(
                 &b,
                 Some(&rect.d2d()),
-                1.0,
+                opacity,
                 D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                 None,
                 None,

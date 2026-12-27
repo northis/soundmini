@@ -103,7 +103,8 @@ jobs:
           path: dist/*
 
   release:
-    needs: [version, build]
+    # After the image: `soundmini update` pulls it as soon as the release exists.
+    needs: [version, build, docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

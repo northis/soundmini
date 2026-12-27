@@ -1,10 +1,11 @@
 //! The window: state machine over screens (install / login / library /
 //! settings), the D2D layout following the PWA, and the background jobs.
 
-use crate::api::{Api, Playlist, Track};
+use crate::api::{Api, Playlist, ServerVersion, SyncJob, Track};
 use crate::audio::AudioEngine;
 use crate::auth;
 use crate::config::Config;
+use crate::covers::{self, Cover, CoverImage, Covers, Kind};
 use crate::install;
 use crate::paint::{Color, Paint, Rect};
 use crate::paths;
@@ -15,7 +16,6 @@ use crate::win;
 use crate::{validate, widgets};
 use anyhow::Result;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,13 +27,15 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetMessageW, LoadCursorW, PostQuitMessage, SetCursor,
-    TranslateMessage, HTCLIENT, IDC_ARROW, IDC_IBEAM, MSG,
+    TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, MSG,
 };
 
 const ROW_H: f32 = 52.0;
 const TOPBAR_H: f32 = 48.0;
 const PLAYER_H: f32 = 84.0;
 const HEAD_H: f32 = 30.0;
+const SYNC_H: f32 = 28.0;
+const SCROLLBAR_W: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -57,6 +59,20 @@ enum Job {
     TrackReady(PathBuf, f64),
     /// The files are in place; holds the installed exe.
     Installed(Result<PathBuf>),
+    Cover(String, Kind, Option<CoverImage>),
+    /// The sync started, moved on or ended.
+    Sync(Result<SyncJob>),
+    ServerVersion(ServerVersion),
+}
+
+/// The playlist sync and its banner.
+struct Sync {
+    running: bool,
+    hidden: bool,
+    text: String,
+    progress: f32,
+    /// When the banner goes away by itself.
+    until: Option<std::time::Instant>,
 }
 
 pub struct App {
@@ -126,6 +142,11 @@ pub struct App {
     /// Position (0..1) under the held seek thumb, applied on release.
     seek_drag: Option<f32>,
     cache_busy: Option<i64>,
+    sync: Option<Sync>,
+    /// The cover of the current track is shown over the list.
+    preview_open: bool,
+    /// Where the held scroll bar thumb was grabbed, from its top.
+    scroll_drag: Option<f32>,
 
     // ui bits
     settings_open: bool,
@@ -133,8 +154,8 @@ pub struct App {
     update_state: UpdateState,
     toasts: Vec<(String, std::time::Instant)>,
     version: (String, String),
-    cover_keys: HashMap<String, u64>,
-    next_cover_key: u64,
+    server_version: Option<ServerVersion>,
+    covers: Covers,
     mouse: (f32, f32),
     layout: Layout,
     scale: f32,
@@ -183,7 +204,11 @@ impl Controls {
             (None, false) => 0,
             (None, true) => len - 1,
         };
-        Some(self.0[index].0)
+        // The arrow keys scroll the list, so its bar takes no focus.
+        match self.0[index].0 {
+            "scrollbar" if len > 1 => self.next(Some("scrollbar"), back),
+            id => Some(id),
+        }
     }
 }
 
@@ -205,6 +230,14 @@ fn is_field(id: &str) -> bool {
     matches!(id, "install_dir" | "domain_field")
 }
 
+/// Text links to GitHub.
+fn is_link(id: &str) -> bool {
+    matches!(
+        id,
+        "version" | "app_version" | "app_commit" | "server_version" | "server_commit"
+    )
+}
+
 #[derive(Clone)]
 struct Layout {
     topbar: Rect,
@@ -219,6 +252,8 @@ struct Layout {
     field_text: Rect,
     rows: Vec<(i64, Rect)>,
     settings: Rect,
+    /// Picture and text of the cover view.
+    preview: Rect,
 }
 
 impl Layout {
@@ -237,6 +272,7 @@ impl Layout {
             field_text: Layout::empty(),
             rows: Vec::new(),
             settings: Layout::empty(),
+            preview: Layout::empty(),
         }
     }
 }
@@ -267,7 +303,10 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     win::register_class(module)?;
     let config = Config::load_default();
     let installed = install::is_installed_copy();
-    let _ = &config;
+    if installed {
+        crate::log::init(config.logs);
+        crate::log::write(&format!("start: v{version} ({commit})"));
+    }
     let screen = if installed {
         Screen::Login
     } else {
@@ -340,13 +379,16 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         volume_drag: false,
         seek_drag: None,
         cache_busy: None,
+        sync: None,
+        preview_open: false,
+        scroll_drag: None,
         settings_open: false,
         update_available: None,
         update_state: UpdateState::Idle,
         toasts: Vec::new(),
         version: (version.to_string(), commit.to_string()),
-        cover_keys: HashMap::new(),
-        next_cover_key: 1,
+        server_version: None,
+        covers: Covers::default(),
         mouse: (0.0, 0.0),
         layout: Layout::new(),
         scale,
@@ -474,8 +516,11 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
             if (lparam.0 & 0xffff) as u32 == HTCLIENT =>
         {
-            let over_field = app.borrow().hover_control.is_some_and(is_field);
-            let shape = if over_field { IDC_IBEAM } else { IDC_ARROW };
+            let shape = match app.borrow().hover_control {
+                Some(id) if is_field(id) => IDC_IBEAM,
+                Some(id) if is_link(id) => IDC_HAND,
+                _ => IDC_ARROW,
+            };
             unsafe {
                 if let Ok(cursor) = LoadCursorW(None, shape) {
                     SetCursor(cursor);
@@ -696,8 +741,6 @@ fn default_install_dir_text() -> String {
         .unwrap_or_default()
 }
 
-/// Decoded cover pixels (width, height, RGBA).
-type CoverImage = (u32, u32, Vec<u8>);
 /// Raw pointer to the single live `App` and the `Rc` that keeps it alive.
 type AppPointer = *const App;
 type AppKeep = Rc<RefCell<App>>;
@@ -730,7 +773,8 @@ impl App {
         }
         self.api.apply(&self.config);
         self.start_reload();
-        self.start_version_fetch();
+        self.server_version = None;
+        self.fetch_server_version();
     }
 
     /// Open the login screen with the caret in the domain field.
@@ -755,22 +799,123 @@ impl App {
         std::thread::spawn(move || {
             let payload = api
                 .playlists()
-                .map(|r| Job::Playlists(r.playlists, r.sync_available, r.main_playlist))
+                .map(|r| Job::Playlists(r.playlists, r.sync_available, None))
                 .unwrap_or_else(|e| Job::Playlists(Vec::new(), false, Some(e.to_string())));
             send_job(hwnd, payload);
             win::wake(hwnd, win::WM_SMP_DATA);
         });
     }
 
-    fn start_version_fetch(&mut self) {
-        // Own build: the server's /api/version is the container version, so
-        // the badge shows this exe's build, like the host utility.
-        self.version = (
-            update::current_version().to_string(),
-            update::commit().to_string(),
-        );
+    /// The container can have another version than this program.
+    fn fetch_server_version(&self) {
+        let api = self.api.clone();
+        let hwnd: isize = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            if let Ok(version) = api.server_version() {
+                send_job(hwnd, Job::ServerVersion(version));
+                win::wake(hwnd, win::WM_SMP_DATA);
+            }
+        });
     }
 
+    fn current_playlist(&self) -> Option<&Playlist> {
+        self.playlists.iter().find(|pl| pl.id == self.playlist_id)
+    }
+
+    fn syncing(&self) -> bool {
+        self.sync.as_ref().is_some_and(|sync| sync.running)
+    }
+
+    /// Ask the server to load the new tracks of the playlist, then follow it.
+    fn start_sync(&mut self) {
+        let id = self.playlist_id;
+        self.sync = Some(Sync {
+            running: true,
+            hidden: false,
+            text: "Синхронизация…".to_string(),
+            progress: 0.0,
+            until: None,
+        });
+        crate::log::write(&format!("sync: started for playlist {id}"));
+        let api = self.api.clone();
+        let hwnd: isize = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let mut job = api.start_sync(id);
+            loop {
+                let running = job.as_ref().is_ok_and(|job| job.state == "running");
+                send_job(hwnd, Job::Sync(job));
+                win::wake(hwnd, win::WM_SMP_DATA);
+                if !running {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(900));
+                job = api.sync_status(id);
+            }
+        });
+    }
+
+    fn sync_progress(&mut self, job: Result<SyncJob>) {
+        let job = job.unwrap_or_else(|err| SyncJob {
+            state: "error".to_string(),
+            error: Some(err.to_string()),
+            ..Default::default()
+        });
+        let Some(sync) = self.sync.as_mut() else {
+            return;
+        };
+        if job.total > 0 {
+            sync.progress = job.completed as f32 / job.total as f32;
+        }
+        if job.state == "running" {
+            let names = [job.current_artist.as_str(), job.current_title.as_str()];
+            let names = names.map(str::trim).into_iter().filter(|n| !n.is_empty());
+            let current = names.collect::<Vec<_>>().join(" — ");
+            if !current.is_empty() {
+                sync.text = format!("{} из {} · {current}", job.completed, job.total);
+            }
+            return;
+        }
+        sync.running = false;
+        if job.state == "error" {
+            let error = job.error.unwrap_or_default();
+            crate::log::write(&format!("sync: failed: {error}"));
+            if error.contains("UNAUTHORIZED") {
+                self.sync = None;
+                self.require_login();
+                return;
+            }
+            sync.hidden = false;
+            sync.text = format!("Ошибка синхронизации: {error}");
+            return;
+        }
+        crate::log::write(&format!("sync: finished, {} tracks added", job.added));
+        sync.hidden = false;
+        sync.progress = 1.0;
+        sync.text = if job.limit_reached {
+            format!(
+                "Добавлено {}. Достигнут MAX_DOWNLOADS: нажмите «Синхронизировать» ещё раз",
+                job.added
+            )
+        } else {
+            format!("Готово: добавлено {}", job.added)
+        };
+        sync.until = Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
+        self.start_reload();
+    }
+
+    /// Address behind a text link.
+    fn link_url(&self, id: &str) -> Option<String> {
+        let server = self.server_version.as_ref();
+        let url = match id {
+            "version" | "app_version" => update::release_url(),
+            "app_commit" if update::commit() != "dev" => update::commit_url(),
+            "server_version" => server?.tag_url.clone(),
+            "server_commit" => server?.commit_url.clone(),
+            _ => return None,
+        };
+        // The server sends two of them, and the shell also starts programs.
+        url.starts_with("https://").then_some(url)
+    }
     fn start_update_check(&mut self) {
         if self.update_state != UpdateState::Idle {
             return;
@@ -814,8 +959,12 @@ impl App {
                         self.require_login();
                         continue;
                     }
+                    if let Some(err) = &err {
+                        crate::log::write(&format!("library: playlists failed: {err}"));
+                    }
                     self.error = err;
                     self.playlists = list;
+                    self.covers.retry_failed();
                     if !self.playlists.is_empty() {
                         let exists = self.playlists.iter().any(|p| p.id == self.playlist_id);
                         if !exists {
@@ -839,6 +988,10 @@ impl App {
                     self.loading = false;
                     self.loaded = true;
                     self.error = None;
+                    crate::log::write(&format!(
+                        "library: playlist {id} has {} tracks",
+                        tracks.len()
+                    ));
                     if id == self.playlist_id {
                         self.tracks = tracks;
                         self.rebuild_sorted();
@@ -847,13 +1000,22 @@ impl App {
                 }
                 Job::TracksFailed(message) => {
                     self.loading = false;
+                    crate::log::write(&format!("library: tracks failed: {message}"));
                     if message.contains("UNAUTHORIZED") {
                         self.require_login();
                     } else {
                         self.error = Some(message);
                     }
                 }
+                Job::Cover(url, kind, image) => {
+                    if self.covers.finish(url, kind, image) {
+                        self.paint.drop_bitmaps();
+                    }
+                }
+                Job::Sync(job) => self.sync_progress(job),
+                Job::ServerVersion(version) => self.server_version = Some(version),
                 Job::TokenChanged => {
+                    crate::log::write("login: done");
                     self.config = Config::load_default();
                     self.api.apply(&self.config);
                     self.after_install_or_login();
@@ -865,6 +1027,7 @@ impl App {
                         Some(release)
                             if update::is_newer(&release.version, update::current_version()) =>
                         {
+                            crate::log::write(&format!("update: {} is available", release.tag));
                             self.update_available = Some(release);
                         }
                         _ => self.update_available = None,
@@ -872,6 +1035,7 @@ impl App {
                 }
                 Job::UpdateError(message) => {
                     self.update_state = UpdateState::Idle;
+                    crate::log::write(&format!("update: check failed: {message}"));
                     self.toast(format!("Не удалось проверить обновления: {message}"));
                 }
                 Job::UpdateDownloaded => {
@@ -880,14 +1044,14 @@ impl App {
                 }
                 Job::UpdateFailed(message) => {
                     self.update_state = UpdateState::Idle;
+                    crate::log::write(&format!("update: download failed: {message}"));
                     self.toast(format!("Не удалось скачать обновление: {message}"));
                 }
                 Job::CacheDone(track, result) => {
                     self.cache_busy = None;
                     if let Err(err) = result {
+                        crate::log::write(&format!("track {}: download failed: {err}", track.id));
                         self.toast(format!("Не удалось сохранить трек: {err}"));
-                    } else {
-                        let _ = &track;
                     }
                 }
                 Job::Installed(Ok(exe)) => {
@@ -915,6 +1079,7 @@ impl App {
     }
 
     fn require_login(&mut self) {
+        crate::log::write("login: the session ended");
         self.config.clear_token();
         let _ = self.config.save();
         self.api.apply(&self.config);
@@ -1012,6 +1177,7 @@ impl App {
     }
 
     fn on_close(&mut self) {
+        crate::log::write("exit");
         // Remember where the user stopped before the window goes away.
         self.persist_playback();
         let _ = self.config.save();
@@ -1077,6 +1243,9 @@ impl App {
         if self.volume_drag {
             self.set_volume(Self::slider_ratio(self.layout.volume, mx));
         }
+        if let Some(grab) = self.scroll_drag {
+            self.drag_scrollbar(my - grab);
+        }
         // Dragging inside a text field extends the selection.
         if self.text_select_drag {
             let left = self.layout.field_text.l;
@@ -1111,6 +1280,7 @@ impl App {
         self.pressed_row = None;
         self.seek_drag = None;
         self.volume_drag = false;
+        self.scroll_drag = None;
         self.text_select_drag = false;
         self.invalidate();
     }
@@ -1134,6 +1304,18 @@ impl App {
             Some("volume") => {
                 self.volume_drag = true;
                 self.set_volume(Self::slider_ratio(self.layout.volume, mx));
+            }
+            Some("scrollbar") => {
+                if let Some(thumb) = self.scroll_thumb() {
+                    // A press beside the thumb brings its middle to the pointer.
+                    let grab = if thumb.contains(mx, my) {
+                        my - thumb.t
+                    } else {
+                        thumb.h() / 2.0
+                    };
+                    self.scroll_drag = Some(grab);
+                    self.drag_scrollbar(my - grab);
+                }
             }
             Some("tracks") => {
                 self.pressed_row = self.row_at(mx, my);
@@ -1276,6 +1458,10 @@ impl App {
         if id == "tracks" && (row.is_none() || row != self.row_at(mx, my)) {
             return None;
         }
+        // Only a click beside the cover closes it.
+        if id == "preview" && self.layout.preview.contains(mx, my) {
+            return None;
+        }
         self.activate_control(id)
     }
 
@@ -1291,6 +1477,12 @@ impl App {
             // Top bar.
             "playlist" => return Some(DeferredAction::PlaylistMenu),
             "refresh" => self.start_reload(),
+            "sync" => self.start_sync(),
+            "sync_hide" => {
+                if let Some(sync) = &mut self.sync {
+                    sync.hidden = true;
+                }
+            }
             "sort_number" | "sort_title" | "sort_artist" => {
                 self.config.sort = rect_str(id).to_string();
                 let _ = self.config.save();
@@ -1311,6 +1503,7 @@ impl App {
             "settings" => {
                 self.settings_open = true;
                 self.focus = Some("settings_close");
+                self.fetch_server_version();
             }
             // Settings panel.
             "settings_close" => self.close_settings(),
@@ -1319,7 +1512,21 @@ impl App {
                 if let Ok(dir) = paths::cache_dir() {
                     let _ = crate::api::clear_cache(&dir);
                 }
+                if let Ok(dir) = paths::covers_dir() {
+                    let _ = crate::api::clear_cache(&dir);
+                }
                 self.toast("Кэш очищен".to_string());
+            }
+            "logs_toggle" => {
+                self.config.logs = !self.config.logs;
+                let _ = self.config.save();
+                crate::log::set_enabled(self.config.logs);
+            }
+            "logs_open" => {
+                if let Ok(dir) = paths::logs_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    std::thread::spawn(move || win::shell_open(&dir.to_string_lossy()));
+                }
             }
             // Changing the domain requires a re-login.
             "domain_edit" => self.show_login(),
@@ -1327,13 +1534,16 @@ impl App {
             // Track list and player bar.
             "tracks" => {
                 if let Some(id) = self.selected {
-                    if self.current_track == Some(id) {
+                    if self.current_track == Some(id) && self.playing {
+                        self.preview_open = true;
+                    } else if self.current_track == Some(id) {
                         self.toggle_play();
                     } else {
                         self.play_track(id, 0.0);
                     }
                 }
             }
+            "preview" => self.preview_open = false,
             "prev" => self.next_track(-1),
             "play" => self.toggle_play(),
             "next" => self.next_track(1),
@@ -1362,7 +1572,11 @@ impl App {
                 });
                 let _ = self.config.save();
             }
-            _ => {}
+            _ => {
+                if let Some(url) = self.link_url(id) {
+                    std::thread::spawn(move || win::shell_open(&url));
+                }
+            }
         }
         None
     }
@@ -1451,6 +1665,7 @@ impl App {
         self.current_track = Some(track_id);
         self.selected = Some(track_id);
         self.playing = true;
+        crate::log::write(&format!("track {track_id}: play ({})", track.format));
         let cached = self.cache_path_for(&track);
         if cached.is_file() {
             self.audio.play(cached, start_s);
@@ -1654,6 +1869,7 @@ impl App {
     }
 
     fn logout(&mut self) {
+        crate::log::write("login: logged out");
         self.config.clear_token();
         self.config.remember_playback(
             self.playlist_id,
@@ -1676,8 +1892,10 @@ impl App {
         let _ = self.config.save();
         self.audio.stop();
         if update::swap_in_new_exe() {
+            crate::log::write("update: installed, restarting");
             let _ = update::restart();
         } else {
+            crate::log::write("update: cannot replace the exe");
             self.toast("Не удалось заменить exe".to_string());
         }
         unsafe { PostQuitMessage(0) };
@@ -1722,7 +1940,11 @@ impl App {
         if self.screen != Screen::Library || self.settings_open {
             return;
         }
-        if matches!(self.hover_control, Some("volume" | "mute")) {
+        let over_volume = matches!(self.hover_control, Some("volume" | "mute"));
+        if self.preview_open && !over_volume {
+            return;
+        }
+        if over_volume {
             self.set_volume(self.config.volume + lines * 0.05);
         } else {
             self.scroll_to(self.scroll - lines * (ROW_H * 0.8));
@@ -1733,6 +1955,28 @@ impl App {
     fn scroll_to(&mut self, top: f32) {
         let content_h = self.sorted.len() as f32 * ROW_H;
         self.scroll = top.clamp(0.0, (content_h - self.layout.list.h()).max(0.0));
+    }
+
+    /// The scroll bar thumb, None when every row fits.
+    fn scroll_thumb(&self) -> Option<Rect> {
+        let list = self.layout.list;
+        let content_h = self.sorted.len() as f32 * ROW_H;
+        if content_h <= list.h() {
+            return None;
+        }
+        let h = (list.h() * list.h() / content_h).max(32.0).min(list.h());
+        let t = list.t + self.scroll / (content_h - list.h()) * (list.h() - h);
+        Some(Rect::new(list.r - SCROLLBAR_W, t, list.r, t + h))
+    }
+
+    /// Scroll so that the thumb starts at *top*.
+    fn drag_scrollbar(&mut self, top: f32) {
+        let Some(thumb) = self.scroll_thumb() else {
+            return;
+        };
+        let list = self.layout.list;
+        let hidden = self.sorted.len() as f32 * ROW_H - list.h();
+        self.scroll_to((top - list.t) / (list.h() - thumb.h()).max(1.0) * hidden);
     }
 
     /// Move the selected row by *step* rows and keep it in view.
@@ -1810,6 +2054,8 @@ impl App {
             0x1B => {
                 if self.settings_open {
                     self.close_settings();
+                } else if self.preview_open {
+                    self.preview_open = false;
                 } else {
                     self.focus = None;
                 }
@@ -1824,7 +2070,7 @@ impl App {
                 }
             }
             // Page Up, Page Down, End, Home, Up, Down in the track list.
-            0x21..=0x24 | 0x26 | 0x28 if library => {
+            0x21..=0x24 | 0x26 | 0x28 if library && !self.preview_open => {
                 let page = (self.layout.list.h() / ROW_H).max(1.0) as i32;
                 self.focus = Some("tracks");
                 self.focus_visible = true;
@@ -1912,7 +2158,7 @@ impl App {
         let over = self.hover_control == Some(id);
         widgets::State::from_flags(
             over && held.is_none(),
-            held == Some(id) && (over || matches!(id, "seek" | "volume")),
+            held == Some(id) && (over || matches!(id, "seek" | "volume" | "scrollbar")),
             enabled,
         )
     }
@@ -1932,6 +2178,32 @@ impl App {
         if enabled {
             self.layout.buttons.insert(id, rect);
         }
+    }
+
+    /// Draw a text link from *left* and return its right edge.
+    fn draw_link(
+        &mut self,
+        id: &'static str,
+        text: &str,
+        (left, top, bottom): (f32, f32, f32),
+        p: Palette,
+    ) -> f32 {
+        let weight = DWRITE_FONT_WEIGHT_NORMAL;
+        let right = left + self.paint.measure_text(text, 11.5, weight).ceil() + 1.0;
+        let rect = Rect::new(left, top, right, bottom);
+        let enabled = self.link_url(id).is_some();
+        let state = self.control_state(id, enabled);
+        let over = matches!(state, widgets::State::Hover | widgets::State::Pressed);
+        let color = if over { p.accent } else { p.muted };
+        let leading = DWRITE_TEXT_ALIGNMENT_LEADING;
+        self.paint.text(text, rect, 11.5, weight, color, leading);
+        if enabled {
+            let y = (top + bottom) / 2.0 + 8.0;
+            let line = if over { color } else { p.border };
+            self.paint.line(left, y, right - 1.0, y, line, 1.0);
+            self.layout.buttons.insert(id, rect);
+        }
+        right
     }
 
     fn draw_field(
@@ -2000,6 +2272,10 @@ impl App {
     fn tooltip(&self, id: &str) -> Option<&'static str> {
         Some(match id {
             "refresh" => "Обновить список",
+            "sync" => "Скачать новые треки из плейлиста",
+            "sync_hide" => "Скрыть",
+            "version" | "app_version" | "server_version" => "Открыть релиз на GitHub",
+            "app_commit" | "server_commit" => "Открыть коммит на GitHub",
             "update" if !self.update_compact => return None,
             "update" if self.update_available.is_some() => "Установить обновление",
             "update" => "Проверить обновления",
@@ -2298,10 +2574,10 @@ impl App {
             p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
+        let syncable = self.current_playlist().filter(|pl| pl.syncable);
+        let sync_ready = syncable.map(|pl| pl.sync_available);
         let current_name = self
-            .playlists
-            .iter()
-            .find(|pl| pl.id == self.playlist_id)
+            .current_playlist()
             .map(|pl| format!("{} ({})", pl.name, pl.track_count))
             .unwrap_or_else(|| "Плейлист".to_string());
         let bar_button = |l: f32, w: f32| Rect::new(l, 9.0, l + w, TOPBAR_H - 9.0);
@@ -2310,7 +2586,7 @@ impl App {
             ("Название", "sort_title"),
             ("Исполнитель", "sort_artist"),
         ];
-        // Right side: badge, update, theme, settings.
+        // Right side: version, update, theme, settings.
         let mut update_label = match (&self.update_available, self.update_state) {
             (_, UpdateState::Checking) => "Проверка…".to_string(),
             (_, UpdateState::Downloading) => "Обновление…".to_string(),
@@ -2326,12 +2602,30 @@ impl App {
         let settings = bar_button(w - 12.0 - 34.0, 34.0);
         let theme_btn = bar_button(settings.l - 8.0 - 34.0, 34.0);
         // Labels keep their full width. When the window is too narrow for them,
-        // first the playlist shrinks, then the update button becomes an icon.
+        // first the playlist shrinks, then the sync and update buttons become icons.
         let picker_l = 186.0;
+        let version = format!("v{}", self.version.0);
+        let version_w = self
+            .paint
+            .measure_text(&version, 11.5, DWRITE_FONT_WEIGHT_NORMAL)
+            .ceil()
+            + 1.0;
         let sorts_w: f32 = sorts.iter().map(|s| self.label_width(s.0) + 4.0).sum();
         let fixed = 8.0 + 34.0 + 8.0 + sorts_w + 34.0 + 8.0;
-        let room = theme_btn.l - 8.0 - picker_l - fixed;
+        let mut room = theme_btn.l - 8.0 - picker_l - fixed - version_w - 12.0;
         let mut update_w = self.label_width(&update_label);
+        let mut sync_label = match sync_ready {
+            Some(false) => "Sync недоступен",
+            _ => "Синхронизировать",
+        };
+        let mut sync_w = self.label_width(sync_label);
+        if sync_ready.is_some() {
+            if room - update_w - sync_w - 8.0 < 120.0 {
+                sync_label = icon::SYNC;
+                sync_w = 34.0;
+            }
+            room -= sync_w + 8.0;
+        }
         self.update_compact = room - update_w < 120.0;
         if self.update_compact {
             update_label = icon::DOWNLOAD.to_string();
@@ -2365,8 +2659,15 @@ impl App {
         let chevron = Rect::new(picker.r - 28.0, picker.t, picker.r - 6.0, picker.b);
         self.paint.icon(icon::CHEVRON_DOWN, chevron, 10.0, color);
         let mut x = picker.r + 8.0;
-        let refresh = bar_button(x, 34.0);
         let icon_style = (Variant::Default, 14.0);
+        if let Some(ready) = sync_ready {
+            let sync = bar_button(x, sync_w);
+            let enabled = ready && !self.syncing();
+            let style = (Variant::Accent, 12.0);
+            self.draw_button("sync", sync, sync_label, style, enabled, p);
+            x = sync.r + 8.0;
+        }
+        let refresh = bar_button(x, 34.0);
         self.draw_button(
             "refresh",
             refresh,
@@ -2410,35 +2711,34 @@ impl App {
         };
         self.draw_button("theme", theme_btn, sun_moon, icon_style, true, p);
         self.draw_button("settings", settings, icon::SETTINGS, icon_style, true, p);
-        // Build badge: own version and commit, when there is room for it.
-        let short_commit: String = self.version.1.chars().take(7).collect();
-        let badge = format!("v{} · {}", self.version.0, short_commit);
-        let badge_rect = Rect::new(update_btn.l - 158.0, 0.0, update_btn.l - 8.0, TOPBAR_H);
-        if badge_rect.l > dir.r {
-            self.paint
-                .text_right(&badge, badge_rect, 11.5, DWRITE_FONT_WEIGHT_NORMAL, p.muted);
-        }
+        let version_l = update_btn.l - 12.0 - version_w;
+        self.draw_link("version", &version, (version_l, 9.0, TOPBAR_H - 9.0), p);
 
-        // Sync banner: show when the active playlist syncs.
+        let expired = |sync: &Sync| sync.until.is_some_and(|at| at <= std::time::Instant::now());
+        if self.sync.as_ref().is_some_and(expired) {
+            self.sync = None;
+        }
+        let mut head_top = TOPBAR_H;
+        if self.sync.as_ref().is_some_and(|sync| !sync.hidden) {
+            self.draw_sync_banner(p, Rect::new(0.0, TOPBAR_H, w, TOPBAR_H + SYNC_H));
+            head_top += SYNC_H;
+        }
         let player_top = h - PLAYER_H;
-        let list_top = TOPBAR_H + HEAD_H;
-        let list_bottom = player_top - 0.0;
-        self.layout.head = Rect::new(0.0, TOPBAR_H, w, TOPBAR_H + HEAD_H);
+        let list_top = head_top + HEAD_H;
+        let list_bottom = player_top;
+        self.layout.head = Rect::new(0.0, head_top, w, list_top);
+        self.paint.fill_rect(self.layout.head, p.panel);
         self.paint
-            .fill_rect(Rect::new(0.0, TOPBAR_H, w, TOPBAR_H + HEAD_H), p.panel);
-        self.paint.line(
-            0.0,
-            TOPBAR_H + HEAD_H,
-            w,
-            TOPBAR_H + HEAD_H,
-            p.border_soft,
-            1.0,
-        );
+            .line(0.0, list_top, w, list_top, p.border_soft, 1.0);
         let columns = self.column_x(w);
         self.draw_header(p, columns);
         self.layout.list = Rect::new(0.0, list_top, w, list_bottom);
         self.paint.fill_rect(self.layout.list, p.bg);
         self.draw_rows(p, columns);
+        match self.current().filter(|_| self.preview_open) {
+            Some(track) => self.draw_preview(p, &track, h),
+            None => self.preview_open = false,
+        }
         self.layout.player = Rect::new(0.0, player_top, w, h);
         self.draw_player(p, w, player_top);
         if self.settings_open {
@@ -2450,6 +2750,75 @@ impl App {
         let _ = size;
     }
 
+    fn draw_sync_banner(&mut self, p: Palette, rect: Rect) {
+        let Some(sync) = &self.sync else { return };
+        let (text, progress) = (sync.text.clone(), sync.progress.clamp(0.0, 1.0));
+        self.paint.fill_rect(rect, p.panel2);
+        self.paint
+            .line(0.0, rect.b, rect.r, rect.b, p.border_soft, 1.0);
+        let mid = (rect.t + rect.b) / 2.0;
+        self.paint.circle(17.0, mid, 3.5, p.accent);
+        let weight = DWRITE_FONT_WEIGHT_NORMAL;
+        let hide = Rect::new(rect.r - 34.0, rect.t + 2.0, rect.r - 10.0, rect.b - 2.0);
+        let text_w = self.paint.measure_text(&text, 11.5, weight).ceil() + 1.0;
+        let text_r = (28.0 + text_w).min(hide.l - 90.0);
+        self.paint.text(
+            &text,
+            Rect::new(28.0, rect.t, text_r, rect.b),
+            11.5,
+            weight,
+            p.muted,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        let mut bar = Rect::new(text_r + 10.0, mid - 1.5, hide.l - 10.0, mid + 1.5);
+        self.paint.fill_round(bar, 1.5, p.track);
+        bar.r = bar.l + bar.w() * progress;
+        self.paint.fill_round(bar, 1.5, p.accent);
+        let style = (Variant::Ghost, 10.0);
+        self.draw_button("sync_hide", hide, icon::CLOSE, style, true, p);
+    }
+
+    /// The cover of the current track over the list, as in the PWA.
+    fn draw_preview(&mut self, p: Palette, track: &Track, window_h: f32) {
+        // Modal for the list: its rows and scroll bar do not react.
+        let controls = &mut self.layout.buttons.0;
+        controls.retain(|(id, _)| !matches!(*id, "tracks" | "scrollbar"));
+        let list = self.layout.list;
+        let center = (list.l + list.r) / 2.0;
+        self.paint.push_clip(list);
+        self.paint.fill_rect(list, Color::hex(0x040509).alpha(0.94));
+        if let Some(blur) = self.cover(track, Kind::Blur) {
+            let half = list.w().max(list.h()) / 2.0 + 40.0;
+            let mid = (list.t + list.b) / 2.0;
+            let rect = Rect::new(center - half, mid - half, center + half, mid + half);
+            self.draw_cover_image(&blur, rect, 0.22);
+        }
+        let side = (window_h * 0.58).min(420.0).min(list.h() - 100.0).max(40.0);
+        let top = list.t + (list.h() - side - 60.0) / 2.0;
+        let art = Rect::new(center - side / 2.0, top, center + side / 2.0, top + side);
+        self.draw_cover(p, track, Kind::Full, art);
+        // The scrim is dark in both themes, so the text is always light.
+        let text = Color::hex(0xf4f4f5);
+        let half = ((list.w() - 40.0) / 2.0).min(280.0);
+        let line = |t: f32, h: f32| Rect::new(center - half, t, center + half, t + h);
+        let title = line(art.b + 10.0, 28.0);
+        let bold = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+        self.paint
+            .text_center(&track.title, title, 18.0, bold, text);
+        let artist = match track.year {
+            Some(year) => format!("{} · {year}", track.artist),
+            None => track.artist.clone(),
+        };
+        let weight = DWRITE_FONT_WEIGHT_NORMAL;
+        let muted = text.alpha(0.72);
+        let artist_rect = line(title.b, 22.0);
+        self.paint
+            .text_center(&artist, artist_rect, 12.5, weight, muted);
+        self.paint.pop_clip();
+        self.layout.preview = Rect::new(art.l, art.t, art.r, artist_rect.b);
+        self.layout.buttons.insert("preview", list);
+    }
+
     /// Width of a top bar button with a text label.
     fn label_width(&self, label: &str) -> f32 {
         let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
@@ -2459,7 +2828,8 @@ impl App {
     fn column_x(&self, w: f32) -> Columns {
         // Mirror the PWA grid: number, cover/title+artist, album, year,
         // format, bitrate, sample, time, then the action column.
-        let title_l = 52.0;
+        let cover_l = 52.0;
+        let title_l = cover_l + 34.0 + 10.0;
         let gap = 14.0;
         // A column fits its values (*min*) and its translated header.
         let column = |right: f32, label: &str, min: f32| {
@@ -2480,7 +2850,8 @@ impl App {
         let album_l = album_r - ((album_r - title_l) * 0.35).min(320.0);
         Columns {
             left: 12.0,
-            number_r: title_l - 12.0,
+            number_r: cover_l - 12.0,
+            cover_l,
             title_l,
             title_r: album_l - gap,
             album_l,
@@ -2499,7 +2870,7 @@ impl App {
     }
 
     fn draw_header(&self, p: Palette, c: Columns) {
-        let y = TOPBAR_H;
+        let y = self.layout.head.t;
         let rect = |l: f32, r: f32| Rect::new(l, y, r, y + HEAD_H);
         let style = (11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.muted);
         self.paint.text(
@@ -2618,6 +2989,8 @@ impl App {
             }
             return;
         }
+        // The window may have grown.
+        self.scroll_to(self.scroll);
         self.layout.buttons.insert("tracks", self.layout.list);
         self.paint.push_clip(self.layout.list);
         let list_top = self.layout.list.t;
@@ -2646,6 +3019,18 @@ impl App {
             self.layout.rows.push((track.id, row));
             self.draw_row(p, row, &track, c, is_current);
         }
+        if let Some(thumb) = self.scroll_thumb() {
+            let (inset, color) = match self.control_state("scrollbar", true) {
+                widgets::State::Normal => (3.0, p.border),
+                widgets::State::Hover => (2.0, p.muted.with_alpha(0.7)),
+                _ => (2.0, p.muted),
+            };
+            let bar = thumb.inset(inset, 2.0);
+            self.paint.fill_round(bar, bar.w() / 2.0, color);
+            let list = self.layout.list;
+            let track = Rect::new(thumb.l, list.t, list.r, list.b);
+            self.layout.buttons.insert("scrollbar", track);
+        }
         self.paint.pop_clip();
     }
 
@@ -2659,6 +3044,9 @@ impl App {
             DWRITE_FONT_WEIGHT_NORMAL,
             p.muted,
         );
+        let cover_t = row.t + (ROW_H - 34.0) / 2.0;
+        let cover = Rect::new(c.cover_l, cover_t, c.cover_l + 34.0, cover_t + 34.0);
+        self.draw_cover(p, track, Kind::Thumb, cover);
         // Title and artist.
         self.paint.text(
             &track.title,
@@ -2751,11 +3139,8 @@ impl App {
         self.paint.line(0.0, top, w, top, p.border, 1.0);
         // Cover.
         let cover = Rect::new(16.0, top + 12.0, 16.0 + 60.0, top + 12.0 + 60.0);
-        self.paint.fill_round(cover, 8.0, p.panel2);
-        self.paint.stroke_round(cover, 8.0, p.border, 1.0);
-        if let Some(track) = self.current() {
-            self.draw_cover(p, &track, cover);
-        }
+        let track = self.current().unwrap_or_default();
+        self.draw_cover(p, &track, Kind::Thumb, cover);
         let info_l = cover.r + 14.0;
         let (title, artist) = self
             .current()
@@ -2880,7 +3265,7 @@ impl App {
         self.paint
             .fill_rect(Rect::new(0.0, 0.0, w, h), Color(0.0, 0.0, 0.0, 0.35));
         let pw = 440.0f32.min(w - 40.0);
-        let ph = 560.0f32.min(h - 40.0);
+        let ph = 440.0f32.min(h - 40.0);
         let panel = Rect::new(
             (w - pw) / 2.0,
             (h - ph) / 2.0,
@@ -2924,7 +3309,7 @@ impl App {
             .find(|(value, _)| *value == self.config.theme)
             .map_or(THEMES[0].1, |(_, label)| label);
         let usage = paths::cache_dir()
-            .map(|d| crate::api::cache_usage(&d))
+            .map(|d| crate::api::cache_usage(&d) + crate::api::cache_usage(&d.join("covers")))
             .unwrap_or(0);
         let rows = [
             (
@@ -2946,7 +3331,8 @@ impl App {
                 true,
             ),
         ];
-        let actions = [rows[0].2, rows[1].2, rows[2].2];
+        let open_logs = "Открыть папку";
+        let actions = [rows[0].2, rows[1].2, rows[2].2, open_logs];
         let action_w = widgets::button_width(&self.paint, &actions, 12.5, 100.0);
         for (id, label, action, enabled) in rows {
             let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
@@ -2961,6 +3347,22 @@ impl App {
             self.draw_button(id, button, action, (Variant::Default, 12.5), enabled, p);
             y += 42.0;
         }
+        let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
+        let style = (Variant::Default, 12.5);
+        let toggle = Rect::new(panel.l + 20.0, y, button.l - 12.0, y + 34.0);
+        let state = self.control_state("logs_toggle", true);
+        widgets::checkbox(&self.paint, &p, toggle, self.config.logs, state);
+        self.paint.text(
+            "Вести журнал событий",
+            Rect::new(toggle.l + 26.0, toggle.t, toggle.r, toggle.b),
+            13.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            p.text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        self.layout.buttons.insert("logs_toggle", toggle);
+        self.draw_button("logs_open", button, open_logs, style, true, p);
+        y += 42.0;
         // Login status.
         let status = match &self.logged_in_email {
             Some(email) if !email.is_empty() => format!("Вошёл как {email}"),
@@ -2987,23 +3389,38 @@ impl App {
             self.config.token.is_some(),
             p,
         );
-        y += 48.0;
-        self.paint.text(
-            &format!("Soundmini Player v{} ({})", self.version.0, self.version.1),
-            Rect::new(
-                panel.l + 20.0,
-                panel.b - 34.0,
-                panel.r - 20.0,
-                panel.b - 14.0,
-            ),
-            11.5,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            p.muted,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
+        // The player and the container are updated separately.
+        let (version, commit) = &self.version;
+        let short: String = commit.chars().take(7).collect();
+        let player = (format!("v{version}"), short);
+        let server = self.server_version.clone();
+        let server = server.map_or(
+            ("нет данных".to_string(), String::new()),
+            |server| (server.tag, server.short),
         );
-        let _ = y;
+        let builds = [
+            ("Плеер", player, "app_version", "app_commit"),
+            ("Сервер", server, "server_version", "server_commit"),
+        ];
+        let mut top = panel.b - 60.0;
+        for (name, (version, commit), version_id, commit_id) in builds {
+            let bottom = top + 22.0;
+            self.paint.text(
+                name,
+                Rect::new(panel.l + 20.0, top, panel.l + 76.0, bottom),
+                11.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                p.muted,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            );
+            let left = panel.l + 76.0;
+            let right = self.draw_link(version_id, &version, (left, top, bottom), p);
+            if !commit.is_empty() {
+                self.draw_link(commit_id, &commit, (right + 12.0, top, bottom), p);
+            }
+            top = bottom;
+        }
     }
-
     fn draw_toasts(&mut self, p: Palette, w: f32, h: f32) {
         self.toasts.retain(|(_, at)| at.elapsed().as_secs() < 4);
         let mut y = h - PLAYER_H - 12.0;
@@ -3027,65 +3444,46 @@ impl App {
         // window icon and the .ico resource come from.
         const BRAND_KEY: u64 = 0;
         if let Some((w, h, rgba)) = brand_icon() {
-            self.paint.draw_rgba(BRAND_KEY, rect, w, h, &rgba);
+            self.paint.draw_rgba(BRAND_KEY, rect, (w, h, &rgba), 1.0);
         }
     }
 
-    fn draw_cover(&mut self, p: Palette, track: &Track, rect: Rect) {
-        let _ = p;
-        let Some(url) = track.cover_url.clone() else {
+    /// The cover of a track if it is loaded, else start to load it.
+    fn cover(&mut self, track: &Track, kind: Kind) -> Option<Cover> {
+        let url = track.cover_url.as_deref()?;
+        let cover = self.covers.get(url, kind);
+        if cover.is_none() && self.covers.begin(url, kind) {
+            let (api, config, url) = (self.api.clone(), self.config.clone(), url.to_string());
+            let hwnd: isize = self.hwnd.0 as isize;
+            std::thread::spawn(move || {
+                let image = covers::load(&api, &config, &url, kind).ok();
+                send_job(hwnd, Job::Cover(url, kind, image));
+                win::wake(hwnd, win::WM_SMP_DATA);
+            });
+        }
+        cover
+    }
+
+    fn draw_cover_image(&self, cover: &Cover, rect: Rect, opacity: f32) {
+        let (w, h, rgba) = &*cover.image;
+        self.paint
+            .draw_rgba(cover.key, rect, (*w, *h, rgba), opacity);
+    }
+
+    /// Draw the cover, or a note when there is none.
+    fn draw_cover(&mut self, p: Palette, track: &Track, kind: Kind, rect: Rect) {
+        // The thumbnail stands in until the full cover comes.
+        let cover = self.cover(track, kind);
+        let cover = cover.or_else(|| self.cover(track, Kind::Thumb));
+        if let Some(cover) = cover {
+            self.draw_cover_image(&cover, rect, 1.0);
             return;
-        };
-        // Cache a decoded cover per URL; the network fetch is done once.
-        let key = match self.cover_keys.get(&url) {
-            Some(k) => *k,
-            None => {
-                let key = self.next_cover_key;
-                self.next_cover_key += 1;
-                self.cover_keys.insert(url.clone(), key);
-                key
-            }
-        };
-        if let Some(dims) = self.cover_dims(key) {
-            // Uploaded already: repaint without re-reading the file.
-            let bytes = COVER_RAW.with(|raw| raw.borrow().get(&key).cloned());
-            if let Some((w, h, rgba)) = bytes {
-                let _ = dims;
-                self.paint.draw_rgba(key, rect, w, h, &rgba);
-                return;
-            }
         }
-        let dir = paths::cache_dir()
-            .map(|d| d.join("covers"))
-            .unwrap_or_default();
-        let file = dir.join(format!("{key}.img"));
-        let bytes = if file.is_file() {
-            std::fs::read(&file).ok()
-        } else {
-            let fetched = self.api.fetch_cover(&self.config, &url).ok();
-            if let Some(data) = &fetched {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(&file, data);
-            }
-            fetched
-        };
-        let Some(bytes) = bytes else { return };
-        if let Ok(decoded) = image::load_from_memory(&bytes) {
-            let rgba = decoded.to_rgba8();
-            let (w, h) = (rgba.width(), rgba.height());
-            if w > 0 && h > 0 {
-                self.paint.draw_rgba(key, rect, w, h, rgba.as_raw());
-                COVER_DIMS.with(|dims| dims.borrow_mut().insert(key, (w, h)));
-                COVER_RAW.with(|raw| raw.borrow_mut().insert(key, (w, h, rgba.into_raw())));
-            }
-        }
-    }
-
-    fn cover_dims(&self, key: u64) -> Option<(u32, u32)> {
-        COVER_DIMS.with(|dims| dims.borrow().get(&key).copied())
+        self.paint.fill_round(rect, 4.0, p.border_soft);
+        let color = p.muted.with_alpha(0.6);
+        self.paint.icon(icon::NOTE, rect, rect.w() * 0.42, color);
     }
 }
-
 /// Jobs from background threads; drained by the UI timer.
 static JOB_QUEUE: std::sync::LazyLock<(
     std::sync::mpsc::Sender<Job>,
@@ -3100,10 +3498,6 @@ fn send_job(_target: isize, job: Job) {
 }
 
 thread_local! {
-    static COVER_DIMS: std::cell::RefCell<HashMap<u64, (u32, u32)>> =
-        std::cell::RefCell::new(HashMap::new());
-    static COVER_RAW: std::cell::RefCell<HashMap<u64, CoverImage>> =
-        std::cell::RefCell::new(HashMap::new());
     /// The PWA icon, decoded once and reused by every brand mark.
     static BRAND_ICON: std::cell::RefCell<Option<CoverImage>> = const { std::cell::RefCell::new(None) };
 }
@@ -3333,6 +3727,7 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
 struct Columns {
     left: f32,
     number_r: f32,
+    cover_l: f32,
     title_l: f32,
     title_r: f32,
     album_l: f32,

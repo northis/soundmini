@@ -12,9 +12,13 @@ mod auth;
 #[cfg(windows)]
 mod config;
 #[cfg(windows)]
+mod covers;
+#[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod install;
+#[cfg(windows)]
+mod log;
 #[cfg(windows)]
 mod paint;
 #[cfg(windows)]
@@ -48,6 +52,12 @@ fn main() {
         if let Some(uri) = args.get(rest + 1) {
             let saved = auth::parse_callback(uri)
                 .is_some_and(|token| store_token_from_callback(&token).is_ok());
+            log::init(config::Config::load_default().logs);
+            log::write(if saved {
+                "login: the browser returned a token"
+            } else {
+                "login: the browser returned no token"
+            });
             win::post_uri_received(saved);
         }
         return;
