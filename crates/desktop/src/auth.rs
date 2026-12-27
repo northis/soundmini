@@ -74,7 +74,8 @@ fn private_switch(exe: &str) -> Option<&'static str> {
 pub fn parse_callback(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix(&format!("{SCHEME}://"))?;
     let (path, query) = rest.split_once('?')?;
-    if !path.eq_ignore_ascii_case("callback") {
+    // Windows hands the URI over as `callback/?token=...`.
+    if !path.trim_end_matches('/').eq_ignore_ascii_case("callback") {
         return None;
     }
     for pair in query.split('&') {
@@ -192,6 +193,12 @@ mod tests {
         assert_eq!(claims.email.as_deref(), Some("me@example.com"));
         assert!(!is_expired(&claims, 1_800_000_000));
         assert!(is_expired(&claims, 4_102_444_801));
+    }
+
+    #[test]
+    fn callback_with_the_slash_windows_adds() {
+        let uri = "soundmini://callback/?token=a.b-_.c";
+        assert_eq!(parse_callback(uri).as_deref(), Some("a.b-_.c"));
     }
 
     #[test]
