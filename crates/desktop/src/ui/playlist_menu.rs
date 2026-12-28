@@ -1,5 +1,6 @@
 //! The playlist menu of the top bar.
 
+use super::pointer::Drag;
 use super::scroll::SCROLLBAR_W;
 use super::App;
 use crate::paint::Rect;
@@ -50,11 +51,11 @@ impl App {
 
     /// Highlight the row of the playlist menu under the pointer.
     pub(super) fn point_playlist_menu(&mut self) {
-        let (rect, (x, y)) = (self.layout.playlist_menu, self.mouse);
+        let (rect, (x, y)) = (self.layout.playlist_menu, self.pointer.at);
         let Some(menu) = &mut self.playlist_menu else {
             return;
         };
-        if self.scroll_drag.is_none() && rect.contains(x, y) {
+        if !matches!(self.pointer.drag, Some(Drag::Scroll(_))) && rect.contains(x, y) {
             let row = ((y - rect.t + menu.scroll) / MENU_ROW_H) as usize;
             menu.at = row.min(self.catalog.playlists().len().saturating_sub(1));
         }

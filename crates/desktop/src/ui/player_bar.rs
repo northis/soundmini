@@ -1,5 +1,6 @@
 //! The player bar at the bottom of the window.
 
+use super::pointer::Drag;
 use super::track_list::format_time;
 use super::App;
 use crate::covers::Kind;
@@ -82,9 +83,9 @@ impl App {
         }
         // Seek bar.
         let duration = self.duration();
-        let position = match self.seek_drag {
-            Some(ratio) => ratio as f64 * duration,
-            None => self.position(),
+        let position = match self.pointer.drag {
+            Some(Drag::Seek(ratio)) => ratio as f64 * duration,
+            _ => self.position(),
         };
         let seek = Rect::new(
             controls_center - 180.0,

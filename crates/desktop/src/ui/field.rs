@@ -98,11 +98,7 @@ impl App {
     /// Put the caret at the clicked character. A second press within the
     /// double-click time selects the word, a press with Shift extends.
     pub(super) fn press_field(&mut self, mx: f32) {
-        let double = self
-            .last_field_click
-            .is_some_and(|at| at.elapsed().as_millis() <= 400);
-        self.last_field_click = Some(std::time::Instant::now());
-        self.text_select_drag = !double;
+        let double = self.pointer.press_field();
         let left = self.layout.field_text.l;
         if let Some((text, cursor, paint)) = self.focused_field() {
             let rel_x = mx - left + cursor.scroll_x;
@@ -255,7 +251,7 @@ impl App {
                 text,
                 placeholder,
                 focused: self.focus == Some(id) && win::has_focus(self.hwnd),
-                hovered: self.hover_control == Some(id),
+                hovered: self.pointer.over() == Some(id),
                 error,
                 blink_on,
                 font_size: FIELD_FONT,

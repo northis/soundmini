@@ -19,6 +19,7 @@ mod playback;
 mod player;
 mod player_bar;
 mod playlist_menu;
+mod pointer;
 mod popup_menu;
 mod scroll;
 mod self_update;
@@ -39,6 +40,7 @@ use catalog::Catalog;
 use layout::Layout;
 use player::Player;
 use playlist_menu::PlaylistMenu;
+use pointer::Pointer;
 use self_update::Updater;
 use std::sync::Arc;
 use sync::Sync;
@@ -61,22 +63,12 @@ pub struct App {
     // install screen
     install_dir: String,
     install_cursor: widgets::TextCursor,
-    /// Mouse drag inside the focused text field selects text.
-    text_select_drag: bool,
-    /// Time of the last press in the field, to detect a double-click word.
-    last_field_click: Option<std::time::Instant>,
     install_path_check: validate::PathCheck,
     desktop_shortcut: bool,
     installing: bool,
     install_error: Option<String>,
 
-    /// The control under the pointer and the one currently held down (if any);
-    /// these drive hover/pressed states everywhere so every control behaves the
-    /// same way.
-    hover_control: Option<&'static str>,
-    pressed_control: Option<&'static str>,
-    /// Since when the pointer rests on `hover_control` (delays the tooltip).
-    hover_since: std::time::Instant,
+    pointer: Pointer,
     /// The control that takes the keyboard. The ring is drawn only after
     /// keyboard use, a mouse click moves the focus without it.
     focus: Option<&'static str>,
@@ -98,19 +90,12 @@ pub struct App {
 
     // library
     catalog: Catalog,
-    hover: Option<i64>,
-    pressed_row: Option<i64>,
     scroll: f32,
 
     player: Player,
-    volume_drag: bool,
-    /// Position (0..1) under the held seek thumb, applied on release.
-    seek_drag: Option<f32>,
     sync: Option<Sync>,
     /// The cover of the current track is shown over the list.
     preview_open: bool,
-    /// Where the held scroll bar thumb was grabbed, from its top.
-    scroll_drag: Option<f32>,
 
     // ui bits
     settings_open: bool,
@@ -120,7 +105,6 @@ pub struct App {
     version: (String, String),
     server_version: Option<ServerVersion>,
     covers: Covers,
-    mouse: (f32, f32),
     layout: Layout,
     scale: f32,
     last_reload: std::time::Instant,

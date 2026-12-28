@@ -249,10 +249,10 @@ impl App {
             }
             let row = Rect::new(0.0, top, self.layout.list.r, top + ROW_H);
             let is_current = self.player.track() == Some(track.id);
-            let over = self.hover == Some(track.id);
-            if self.pressed_row == Some(track.id) && over {
+            let over = self.pointer.is_over_row(track.id);
+            if self.pointer.holds_row(track.id) && over {
                 self.paint.fill_rect(row, p.border);
-            } else if over && self.pressed_control.is_none() {
+            } else if over && self.pointer.held().is_none() {
                 self.paint.fill_rect(row, p.border_soft);
             }
             if is_current {

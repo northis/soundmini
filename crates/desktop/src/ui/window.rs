@@ -8,6 +8,7 @@ use super::frame::brand_icon;
 use super::install_screen::default_install_dir_text;
 use super::layout::{is_field, is_link, Layout};
 use super::player::Player;
+use super::pointer::Pointer;
 use super::popup_menu::{popup_menu, MenuItem};
 use super::self_update::Updater;
 use super::settings::THEMES;
@@ -102,15 +103,11 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         screen,
         install_dir: default_install_dir_text(),
         install_cursor: widgets::TextCursor::new(),
-        text_select_drag: false,
-        last_field_click: None,
         install_path_check: validate::validate(&default_install_dir_text()),
         desktop_shortcut: true,
         installing: false,
         install_error: None,
-        hover_control: None,
-        pressed_control: None,
-        hover_since: std::time::Instant::now(),
+        pointer: Pointer::new(),
         focus: None,
         focus_visible: false,
         caret_blink: None,
@@ -122,15 +119,10 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         logged_in_email: None,
         login_error: None,
         catalog: Catalog::new(config.last_playlist.unwrap_or(0)),
-        hover: None,
-        pressed_row: None,
         scroll: 0.0,
         player,
-        volume_drag: false,
-        seek_drag: None,
         sync: None,
         preview_open: false,
-        scroll_drag: None,
         settings_open: false,
         playlist_menu: None,
         updater: Updater::default(),
@@ -138,7 +130,6 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         version: (version.to_string(), commit.to_string()),
         server_version: None,
         covers: Covers::default(),
-        mouse: (0.0, 0.0),
         layout: Layout::new(),
         scale,
         last_reload: std::time::Instant::now(),
@@ -264,7 +255,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
             if (lparam.0 & 0xffff) as u32 == HTCLIENT =>
         {
-            let shape = match app.borrow().hover_control {
+            let shape = match app.borrow().pointer.over() {
                 Some(id) if is_field(id) => IDC_IBEAM,
                 Some(id) if is_link(id) => IDC_HAND,
                 _ => IDC_ARROW,

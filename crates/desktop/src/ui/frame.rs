@@ -71,8 +71,8 @@ impl App {
     /// State of one named control for the current hover/pressed flags. While a
     /// control is held, only that one reacts to the pointer.
     pub(super) fn control_state(&self, id: &'static str, enabled: bool) -> widgets::State {
-        let held = self.pressed_control;
-        let over = self.hover_control == Some(id);
+        let held = self.pointer.held();
+        let over = self.pointer.over() == Some(id);
         widgets::State::from_flags(
             over && held.is_none(),
             held == Some(id) && (over || matches!(id, "seek" | "volume" | "scrollbar")),
@@ -189,11 +189,12 @@ impl App {
     }
 
     fn draw_tooltip(&self, p: Palette, size: (f32, f32)) {
-        if self.pressed_control.is_some() || self.hover_since.elapsed().as_millis() < 600 {
+        if self.pointer.held().is_some() || self.pointer.rests_ms() < 600 {
             return;
         }
         let Some((rect, text)) = self
-            .hover_control
+            .pointer
+            .over()
             .and_then(|id| Some((self.layout.buttons.get(id)?, self.tooltip(id)?)))
         else {
             return;
