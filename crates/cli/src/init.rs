@@ -556,7 +556,7 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
         prompt_for(key, &mut map, &mode)?;
     }
     let imports = map.contains_key("PLAYLIST_URL");
-    if crate::ask_yes("Import tracks from a Yandex Music playlist?", imports)? {
+    if crate::console::ask_yes("Import tracks from a Yandex Music playlist?", imports)? {
         for key in IMPORT_KEYS {
             prompt_for(key, &mut map, &mode)?;
         }
@@ -576,21 +576,21 @@ pub fn run_init(env_file: &Path, options: InitOptions) -> Result<()> {
 
 /// Start the service container now? Skipped when Docker is missing or the container runs.
 fn offer_start(env_file: &Path, yes: bool) -> Result<()> {
-    if yes || !crate::interactive_ok() {
+    if yes || !crate::console::interactive_ok() {
         return Ok(());
     }
-    if crate::find_in_path("docker").is_none() {
+    if crate::tools::find_in_path("docker").is_none() {
         eprintln!(
             "Docker was not found in PATH; start the container later with `soundmini start`."
         );
         return Ok(());
     }
-    if crate::update::container_running() {
+    if crate::service::container::container_running() {
         return Ok(());
     }
-    if crate::ask_yes("Start the service container now?", true)? {
+    if crate::console::ask_yes("Start the service container now?", true)? {
         let env_file = env_file.to_path_buf();
-        crate::update::run_start(&env_file, None, false)?;
+        crate::service::container::run_start(&env_file, None, false)?;
     }
     Ok(())
 }

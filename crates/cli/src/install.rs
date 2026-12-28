@@ -446,7 +446,7 @@ pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool
     let mut remove_settings = all_settings;
     if !quiet && !yes && !all_settings {
         eprintln!("Remove Soundmini from {}?", dir.display());
-        remove_settings = crate::ask_yes("Also delete .env and settings?", false)?;
+        remove_settings = crate::console::ask_yes("Also delete .env and settings?", false)?;
     }
     let exe = dir.join("soundmini.exe");
     let env = dir.join(".env");
