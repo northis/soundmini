@@ -35,6 +35,7 @@ use crate::api::{Api, ServerVersion};
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
+use crate::win_frame::Frame;
 use catalog::Catalog;
 use install_screen::InstallForm;
 use layout::Layout;
@@ -52,6 +53,16 @@ enum Screen {
     Install,
     Login,
     Library,
+}
+
+impl Screen {
+    fn frame(self) -> Frame {
+        match self {
+            Screen::Install => Frame::Form(600.0, 360.0),
+            Screen::Login => Frame::Form(460.0, 300.0),
+            Screen::Library => Frame::Library,
+        }
+    }
 }
 
 pub struct App {

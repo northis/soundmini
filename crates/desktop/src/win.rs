@@ -13,8 +13,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, FindWindowW, GetMessageW, IsIconic, LoadCursorW,
     PostMessageW, RegisterClassExW, SetForegroundWindow, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW, WNDCLASS_STYLES, WS_CAPTION,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU,
+    CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, SW_RESTORE, SW_SHOW, WM_APP, WNDCLASSEXW,
+    WNDCLASS_STYLES, WS_OVERLAPPEDWINDOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowThreadProcessId};
 
@@ -59,87 +59,30 @@ pub fn register_class(module: HINSTANCE) -> Result<()> {
     Ok(())
 }
 
-/// Create the main window. `resizable` = false for the fixed-size install
-/// screen (no maximize button, no resize frame); the installed app is a normal
-/// resizable window.
-pub fn create_window(
-    module: HINSTANCE,
-    width: i32,
-    height: i32,
-    title: PCWSTR,
-    resizable: bool,
-) -> Result<HWND> {
-    let style = if resizable {
-        WS_OVERLAPPEDWINDOW
-    } else {
-        // No WS_THICKFRAME/WS_MAXIMIZEBOX: a fixed-size dialog, like installers do.
-        WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
-    };
+/// Create the main window, hidden. `set_frame` gives it its size.
+pub fn create_window(module: HINSTANCE, title: PCWSTR) -> Result<HWND> {
     let hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
             CLASS_NAME,
             title,
-            style,
-            100,
-            100,
-            width,
-            height,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
             None,
             None,
             module,
             None,
         )?
     };
-    let size = if resizable {
-        let scale = dpi_scale(hwnd);
-        ((1180.0 * scale) as i32, (740.0 * scale) as i32)
-    } else {
-        (width, height)
-    };
-    center_in_work_area(hwnd, size);
     set_window_icon(hwnd);
-    // Shown only now, so it does not jump from its first position.
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
-    }
     Ok(hwnd)
 }
 
-/// Smallest client layout of the library screen, in DIPs.
+/// Smallest size of the library window, in DIPs.
 const MIN_SIZE: (f32, f32) = (960.0, 530.0);
-
-/// Give the window its *size* in pixels, or less when the screen is smaller,
-/// and centre it on the screen without the taskbar.
-fn center_in_work_area(hwnd: HWND, size: (i32, i32)) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, SystemParametersInfoW, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER,
-    };
-    let mut area = windows::Win32::Foundation::RECT::default();
-    unsafe {
-        let found = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut area as *mut _ as *mut _),
-            Default::default(),
-        );
-        if found.is_err() {
-            return;
-        }
-        let (area_w, area_h) = (area.right - area.left, area.bottom - area.top);
-        let w = size.0.min(area_w);
-        let h = size.1.min(area_h);
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            area.left + (area_w - w) / 2,
-            area.top + (area_h - h) / 2,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
 
 /// Answer WM_GETMINMAXINFO of a resizable window.
 pub fn limit_min_size(hwnd: HWND, lparam: LPARAM) {
@@ -312,6 +255,24 @@ pub fn apply_titlebar_theme(hwnd: HWND, dark: bool, bg: u32, text: u32) {
                 &bg as *const u32 as *const _,
                 std::mem::size_of::<u32>() as u32,
             );
+        } else {
+            redraw_caption(hwnd);
+        }
+    }
+}
+
+/// Windows 10 takes the dark-mode flag but draws the caption with it only at the
+/// next change of the active state, so report such a change and take it back.
+fn redraw_caption(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, SendMessageW, WM_NCACTIVATE,
+    };
+    // SAFETY: the window belongs to this thread, and the default procedure
+    // handles the message without the `App`.
+    unsafe {
+        let active = GetForegroundWindow() == hwnd;
+        for state in [!active, active] {
+            SendMessageW(hwnd, WM_NCACTIVATE, WPARAM(usize::from(state)), LPARAM(0));
         }
     }
 }

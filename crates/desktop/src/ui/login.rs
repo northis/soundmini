@@ -175,16 +175,8 @@ impl App {
     pub(super) fn draw_login(&mut self, p: Palette, size: (f32, f32)) {
         let (w, h) = size;
         self.layout.buttons.clear();
-        let card_w = 460.0f32.min(w - 40.0);
-        let card_h = 300.0f32.min(h - 40.0);
-        let card = Rect::new(
-            (w - card_w) / 2.0,
-            (h - card_h) / 2.0,
-            (w + card_w) / 2.0,
-            (h + card_h) / 2.0,
-        );
-        self.paint.fill_round(card, 14.0, p.panel);
-        self.paint.stroke_round(card, 14.0, p.border, 1.0);
+        // The form is the whole window.
+        let card = Rect::new(0.0, 0.0, w, h);
         self.draw_clef(
             Rect::new(card.l + 24.0, card.t + 24.0, card.l + 64.0, card.t + 64.0),
             p,

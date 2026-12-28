@@ -39,6 +39,8 @@ mod validate;
 mod widgets;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_frame;
 
 /// Command line: `--uri <soundmini://...>` (the scheme callback),
 /// `uninstall [--quiet] [--yes]`.

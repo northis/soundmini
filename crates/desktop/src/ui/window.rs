@@ -18,6 +18,7 @@ use crate::api::Api;
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
+use crate::win_frame::set_frame;
 use crate::{install, theme, update, win};
 use anyhow::Result;
 use std::cell::RefCell;
@@ -27,7 +28,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GetMessageW, LoadCursorW, PostQuitMessage, SetCursor,
-    TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, MSG,
+    ShowWindow, TranslateMessage, HTCLIENT, IDC_ARROW, IDC_HAND, IDC_IBEAM, MSG, SW_SHOW,
 };
 
 /// Raw pointer to the single live `App` and the `Rc` that keeps it alive.
@@ -75,18 +76,9 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     } else {
         Screen::Install
     };
-    // The install dialog is fixed-size (no maximize/resize); the installed app
-    // is a normal resizable window. The title carries the build version.
     let title = format!("Soundmini Player {version}");
     let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let (w, h) = (1280, 820);
-    let hwnd = win::create_window(
-        module,
-        w,
-        h,
-        windows::core::PCWSTR(title_wide.as_ptr()),
-        installed,
-    )?;
+    let hwnd = win::create_window(module, windows::core::PCWSTR(title_wide.as_ptr()))?;
     let scale = win::dpi_scale(hwnd);
     // Title bar in the app's own colours (Win11) or the dark-mode attribute
     // (Win10), the same pair of attributes mainstream apps set.
@@ -141,7 +133,15 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     }
 
     if installed {
+        install::repair_uninstall_shortcut();
         app.borrow_mut().after_install_or_login();
+    }
+    let mut frame = app.borrow().screen.frame();
+    let mut library_place = None;
+    set_frame(hwnd, frame, &mut library_place);
+    // Shown only now, with its final size and title bar.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
     }
 
     // The message loop.
@@ -156,6 +156,12 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
             if let Some((hwnd, initial)) = pending {
                 let picked = crate::picker::pick_folder(hwnd, &initial);
                 app.borrow_mut().browse_for_folder(picked);
+            }
+            // Here for the same reason: the resize sends messages to the window.
+            let wanted = app.borrow().screen.frame();
+            if wanted != frame {
+                frame = wanted;
+                set_frame(hwnd, frame, &mut library_place);
             }
         }
     }
