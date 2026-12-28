@@ -160,7 +160,7 @@ impl App {
             "version" | "app_version" | "server_version" => "Открыть релиз на GitHub",
             "app_commit" | "server_commit" => "Открыть коммит на GitHub",
             "update" => {
-                let release = self.update_available.as_ref()?;
+                let release = self.updater.available()?;
                 return Some(format!("Обновить до версии {}", release.version));
             }
             "sort_number" => "Сортировать по номеру",

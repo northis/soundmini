@@ -34,12 +34,12 @@ use crate::api::{Api, ServerVersion};
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
-use crate::{update, validate, widgets};
+use crate::{validate, widgets};
 use catalog::Catalog;
 use layout::Layout;
 use player::Player;
 use playlist_menu::PlaylistMenu;
-use self_update::UpdateState;
+use self_update::Updater;
 use std::sync::Arc;
 use sync::Sync;
 use windows::Win32::Foundation::HWND;
@@ -115,10 +115,7 @@ pub struct App {
     // ui bits
     settings_open: bool,
     playlist_menu: Option<PlaylistMenu>,
-    update_available: Option<update::Release>,
-    update_state: UpdateState,
-    /// The last update check got an answer.
-    update_checked: bool,
+    updater: Updater,
     toasts: Vec<(String, std::time::Instant)>,
     version: (String, String),
     server_version: Option<ServerVersion>,
@@ -127,5 +124,4 @@ pub struct App {
     layout: Layout,
     scale: f32,
     last_reload: std::time::Instant,
-    last_update_check: std::time::Instant,
 }

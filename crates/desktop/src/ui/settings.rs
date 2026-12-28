@@ -99,11 +99,11 @@ impl App {
         let usage = paths::cache_dir()
             .map(|d| crate::api::cache_usage(&d) + crate::api::cache_usage(&d.join("covers")))
             .unwrap_or(0);
-        let updates = match (&self.update_available, self.update_state) {
+        let updates = match (self.updater.available(), self.updater.state()) {
             (_, UpdateState::Checking) => "Обновления: проверка…".to_string(),
             (_, UpdateState::Downloading) => "Обновления: загрузка…".to_string(),
             (Some(release), _) => format!("Обновления: есть версия {}", release.version),
-            _ if self.update_checked => "Обновления: новых версий нет".to_string(),
+            _ if self.updater.is_checked() => "Обновления: новых версий нет".to_string(),
             _ => "Обновления".to_string(),
         };
         let rows = [
@@ -125,12 +125,7 @@ impl App {
                 "Изменить",
                 true,
             ),
-            (
-                "update_check",
-                updates,
-                "Проверить",
-                self.update_state == UpdateState::Idle,
-            ),
+            ("update_check", updates, "Проверить", self.updater.is_idle()),
         ];
         let open_logs = "Открыть папку";
         let actions = [rows[0].2, rows[1].2, rows[2].2, rows[3].2, open_logs];

@@ -135,8 +135,8 @@ impl App {
             ("Исполнитель", "sort_artist"),
         ];
         // Right side: version, update, theme, settings.
-        let downloading = self.update_state == UpdateState::Downloading;
-        let update_label = self.update_available.as_ref().map(|release| {
+        let downloading = self.updater.state() == UpdateState::Downloading;
+        let update_label = self.updater.available().map(|release| {
             if downloading {
                 "Обновление…".to_string()
             } else {
@@ -163,7 +163,7 @@ impl App {
         if let Some(label) = update_label {
             let update_w = self.label_width(&label);
             let update = bar_button(theme_btn.l - 8.0 - update_w, update_w);
-            let idle = self.update_state == UpdateState::Idle;
+            let idle = self.updater.is_idle();
             self.draw_button("update", update, &label, (Variant::Accent, 12.0), idle, p);
             room -= update_w;
             version_r = update.l - 12.0;

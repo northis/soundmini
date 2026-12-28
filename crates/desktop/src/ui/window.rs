@@ -9,7 +9,7 @@ use super::install_screen::default_install_dir_text;
 use super::layout::{is_field, is_link, Layout};
 use super::player::Player;
 use super::popup_menu::{popup_menu, MenuItem};
-use super::self_update::UpdateState;
+use super::self_update::Updater;
 use super::settings::THEMES;
 use super::{App, Screen};
 use crate::api::Api;
@@ -133,9 +133,7 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         scroll_drag: None,
         settings_open: false,
         playlist_menu: None,
-        update_available: None,
-        update_checked: false,
-        update_state: UpdateState::Idle,
+        updater: Updater::default(),
         toasts: Vec::new(),
         version: (version.to_string(), commit.to_string()),
         server_version: None,
@@ -144,7 +142,6 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         layout: Layout::new(),
         scale,
         last_reload: std::time::Instant::now(),
-        last_update_check: std::time::Instant::now() - std::time::Duration::from_secs(3600),
     };
     // The wnd_proc reaches the app through a global raw pointer set here.
     let app = Rc::new(RefCell::new(app));

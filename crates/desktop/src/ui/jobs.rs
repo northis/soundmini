@@ -1,13 +1,11 @@
 //! Results of the background threads and the timer that applies them.
 
-use super::self_update::UpdateState;
 use super::{App, Screen};
 use crate::api::{Playlist, ServerVersion, SyncJob, Track};
 use crate::config::Config;
 use crate::covers::{CoverImage, Kind};
 use crate::update;
 use anyhow::Result;
-use soundmini_platform::version::is_newer;
 use std::path::PathBuf;
 use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
@@ -120,31 +118,23 @@ impl App {
                     self.after_install_or_login();
                 }
                 Job::UpdateCheck(release) => {
-                    self.update_state = UpdateState::Idle;
-                    self.update_checked = true;
-                    self.last_update_check = std::time::Instant::now();
-                    match release {
-                        Some(release) if is_newer(&release.version, update::current_version()) => {
-                            crate::log::write(&format!("update: {} is available", release.tag));
-                            self.update_available = Some(release);
-                        }
-                        _ => self.update_available = None,
+                    self.updater
+                        .finish_check(release, update::current_version());
+                    if let Some(release) = self.updater.available() {
+                        crate::log::write(&format!("update: {} is available", release.tag));
                     }
                 }
                 Job::UpdateError(message) => {
-                    self.update_state = UpdateState::Idle;
-                    self.update_checked = false;
-                    // Else the timer repeats the failed check every second.
-                    self.last_update_check = std::time::Instant::now();
+                    self.updater.fail_check();
                     crate::log::write(&format!("update: check failed: {message}"));
                     self.toast(format!("Не удалось проверить обновления: {message}"));
                 }
                 Job::UpdateDownloaded => {
-                    self.update_state = UpdateState::Idle;
+                    self.updater.end_download();
                     self.restart_into_update();
                 }
                 Job::UpdateFailed(message) => {
-                    self.update_state = UpdateState::Idle;
+                    self.updater.end_download();
                     crate::log::write(&format!("update: download failed: {message}"));
                     self.toast(format!("Не удалось скачать обновление: {message}"));
                 }
@@ -191,10 +181,7 @@ impl App {
             }
         }
         // Hourly update check, plus a pending poll soon after start.
-        if self.update_available.is_none()
-            && self.update_state == UpdateState::Idle
-            && self.last_update_check.elapsed().as_secs() >= 3600
-        {
+        if self.updater.is_due() {
             self.start_update_check();
         }
     }
