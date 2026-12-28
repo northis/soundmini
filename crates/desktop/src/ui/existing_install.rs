@@ -1,46 +1,49 @@
 //! Dialogs about the installed copy: start, update or remove it.
 
+use crate::i18n::{t, tf};
 use crate::{install, paths, update, win};
 use soundmini_platform::version::is_newer;
+use std::fmt::Display;
 
 /// The installer runs, but the player is already installed: start that copy when
 /// it is not older, else update or remove it.
 pub(super) fn offer_existing(existing: &install::Install) {
     use crate::dialog::{choose, info, Answer};
     let fail = |title: &str, err: String| {
-        info(None, title, &err, "ОК");
+        info(None, title, &err, t("dialog.ok"));
     };
     let launch = |exe: &std::path::Path| {
         if let Err(err) = std::process::Command::new(exe).spawn() {
-            fail("Не удалось запустить Soundmini Player", err.to_string());
+            fail(t("existing.start_failed"), err.to_string());
         }
     };
     let ours = update::current_version();
     let installed = install::installed_version(existing);
+    let versions: [(&str, &dyn Display); 2] = [("installed", &installed), ("ours", &ours)];
     if !is_newer(ours, &installed) {
         let message = if is_newer(&installed, ours) {
-            format!("Установлена версия {installed}. Она новее версии установщика ({ours}). Запустить установленную версию?")
+            tf("existing.newer", &versions)
         } else {
-            format!("Эта версия ({installed}) уже установлена. Запустить её?")
+            tf("existing.same", &versions)
         };
-        let title = "Soundmini Player уже установлен";
-        if choose(title, &message, "Запустить", "Закрыть") == Answer::Primary {
+        let (start, close) = (t("existing.start"), t("dialog.close"));
+        if choose(t("existing.title"), &message, start, close) == Answer::Primary {
             launch(&existing.exe);
         }
         return;
     }
-    let message = format!("Установлена версия {installed}. Версия установщика: {ours}.");
+    let message = tf("existing.older", &versions);
     match choose(
-        "Soundmini Player уже установлен",
+        t("existing.title"),
         &message,
-        "Обновить",
-        "Удалить",
+        t("existing.update"),
+        t("existing.remove"),
     ) {
         Answer::Primary => {
             win::close_running();
             match install::install_into(&existing.dir, ours) {
                 Ok(exe) => launch(&exe),
-                Err(err) => fail("Не удалось обновить Soundmini Player", err.to_string()),
+                Err(err) => fail(t("existing.update_failed"), err.to_string()),
             }
         }
         // Asks to confirm and what to do with the settings.
@@ -59,8 +62,8 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
             crate::dialog::info(
                 None,
                 "Soundmini Player",
-                "Soundmini Player не установлен.",
-                "ОК",
+                t("uninstall.not_installed"),
+                t("dialog.ok"),
             );
         }
         return 0;
@@ -73,10 +76,10 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
         if !quiet {
             if crate::dialog::confirm(
                 None,
-                "Удалить Soundmini Player?",
-                "Программа, ярлыки и записи в системе будут удалены.",
-                "Удалить",
-                "Отмена",
+                t("uninstall.title"),
+                t("uninstall.message"),
+                t("uninstall.confirm"),
+                t("dialog.cancel"),
             ) != crate::dialog::Answer::Primary
             {
                 return 0;
@@ -84,10 +87,10 @@ pub fn run_uninstall(quiet: bool, yes: bool) -> i32 {
             // Ask the user: keep or delete settings.
             remove = crate::dialog::confirm(
                 None,
-                "Удалить настройки и кэш?",
-                "Настройки, кэш музыки и cookie можно удалить вместе с программой.",
-                "Удалить всё",
-                "Сохранить настройки",
+                t("uninstall.settings_title"),
+                t("uninstall.settings_message"),
+                t("uninstall.settings_delete"),
+                t("uninstall.settings_keep"),
             ) == crate::dialog::Answer::Primary;
         }
         remove

@@ -4,6 +4,7 @@ use super::pointer::Drag;
 use super::track_list::format_time;
 use super::App;
 use crate::covers::Kind;
+use crate::i18n::t;
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets;
@@ -27,7 +28,7 @@ impl App {
         let (title, artist) = self
             .current()
             .map(|t| (t.title, t.artist))
-            .unwrap_or_else(|| ("Ничего не играет".to_string(), String::new()));
+            .unwrap_or_else(|| (t("player.nothing").to_string(), String::new()));
         self.paint.text(
             &title,
             Rect::new(info_l, top + 14.0, info_l + 240.0, top + 38.0),

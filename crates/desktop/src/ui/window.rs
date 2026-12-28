@@ -12,7 +12,7 @@ use super::player::Player;
 use super::pointer::Pointer;
 use super::popup_menu::{popup_menu, MenuItem};
 use super::self_update::Updater;
-use super::settings::THEMES;
+use super::settings::{languages, themes};
 use super::{App, Screen};
 use crate::api::Api;
 use crate::config::Config;
@@ -336,18 +336,38 @@ fn run_deferred(app: &RefCell<App>, hwnd: HWND, action: Option<DeferredAction>) 
         None => {}
         Some(DeferredAction::BrowseFolder) => app.borrow_mut().install.request_browse(),
         Some(DeferredAction::ThemeMenu) => {
-            let (x, y) = app.borrow().menu_origin("theme_menu");
             let current = app.borrow().config.theme.clone();
-            let items = THEMES.map(|(value, label)| {
-                Some(MenuItem {
-                    label: label.to_string(),
-                    enabled: true,
-                    checked: value == current,
-                })
-            });
-            if let Some(index) = popup_menu(hwnd, x, y, &items) {
-                app.borrow_mut().set_theme(THEMES[index].0);
+            if let Some(theme) = pick_option(app, hwnd, "theme_menu", &themes(), &current) {
+                app.borrow_mut().set_theme(theme);
+            }
+        }
+        Some(DeferredAction::LanguageMenu) => {
+            let current = app.borrow().config.language.clone();
+            let picked = pick_option(app, hwnd, "language_menu", &languages(), &current);
+            if let Some(language) = picked {
+                app.borrow_mut().set_language(language);
             }
         }
     }
+}
+
+/// Show the *options* (value and label) of a setting in a menu under its
+/// *control* and return the picked value.
+fn pick_option(
+    app: &RefCell<App>,
+    hwnd: HWND,
+    control: &str,
+    options: &[(&'static str, &'static str)],
+    current: &str,
+) -> Option<&'static str> {
+    let (x, y) = app.borrow().menu_origin(control);
+    let item = |&(value, label): &(&str, &str)| {
+        Some(MenuItem {
+            label: label.to_string(),
+            enabled: true,
+            checked: value == current,
+        })
+    };
+    let items: Vec<_> = options.iter().map(item).collect();
+    popup_menu(hwnd, x, y, &items).map(|index| options[index].0)
 }

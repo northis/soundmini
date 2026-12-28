@@ -6,6 +6,7 @@ use super::layout::is_field;
 use super::popup_menu::{popup_menu, MenuItem};
 use super::window::lparam_xy;
 use super::{App, Screen};
+use crate::i18n::t;
 use crate::paint::{Paint, Rect};
 use crate::theme::Palette;
 use crate::{widgets, win};
@@ -41,20 +42,41 @@ pub(super) fn show_field_menu(
     enabled: FieldMenuState,
 ) -> Option<FieldCommand> {
     let commands = [
-        Some((FieldCommand::Cut, "Вырезать\tCtrl+X", enabled.selection)),
-        Some((FieldCommand::Copy, "Копировать\tCtrl+C", enabled.selection)),
-        Some((FieldCommand::Paste, "Вставить\tCtrl+V", enabled.paste)),
-        Some((FieldCommand::Delete, "Удалить\tDel", enabled.selection)),
+        Some((
+            FieldCommand::Cut,
+            t("edit.cut"),
+            "Ctrl+X",
+            enabled.selection,
+        )),
+        Some((
+            FieldCommand::Copy,
+            t("edit.copy"),
+            "Ctrl+C",
+            enabled.selection,
+        )),
+        Some((
+            FieldCommand::Paste,
+            t("edit.paste"),
+            "Ctrl+V",
+            enabled.paste,
+        )),
+        Some((
+            FieldCommand::Delete,
+            t("edit.delete"),
+            "Del",
+            enabled.selection,
+        )),
         None,
         Some((
             FieldCommand::SelectAll,
-            "Выделить все\tCtrl+A",
+            t("edit.select_all"),
+            "Ctrl+A",
             enabled.select_all,
         )),
     ];
     let items = commands.map(|command| {
-        command.map(|(_, label, enabled)| MenuItem {
-            label: label.to_string(),
+        command.map(|(_, label, key, enabled)| MenuItem {
+            label: format!("{label}\t{key}"),
             enabled,
             checked: false,
         })

@@ -1,6 +1,7 @@
 //! Palettes from `static/style.css` (light and dark), plus the resolved theme.
 
 use crate::paint::Color;
+use crate::widgets::icon;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -118,6 +119,15 @@ pub fn cycle(preference: &str) -> &'static str {
         "light"
     } else {
         "dark"
+    }
+}
+
+/// Icon of the sun/moon button: the theme that a click brings.
+pub fn cycle_icon(preference: &str) -> &'static str {
+    if is_dark(preference) {
+        icon::SUN
+    } else {
+        icon::MOON
     }
 }
 

@@ -14,6 +14,8 @@ pub struct Config {
     /// `dpapi:<base64>` of the CF_Authorization JWT.
     pub token: Option<String>,
     pub theme: String,
+    /// `system` or the code of a language in `i18n::LANGUAGES`.
+    pub language: String,
     pub auto_cache: bool,
     pub cache_limit_mb: u64,
     pub volume: f32,
@@ -37,6 +39,7 @@ impl Default for Config {
             domain: String::new(),
             token: None,
             theme: "system".to_string(),
+            language: crate::i18n::SYSTEM.to_string(),
             auto_cache: true,
             cache_limit_mb: 2048,
             volume: 1.0,
@@ -95,6 +98,9 @@ impl Config {
         self.volume = self.volume.clamp(0.0, 1.0);
         if !matches!(self.theme.as_str(), "system" | "light" | "dark") {
             self.theme = "system".to_string();
+        }
+        if !crate::i18n::is_known(&self.language) {
+            self.language = crate::i18n::SYSTEM.to_string();
         }
         if !matches!(self.repeat.as_str(), "off" | "all" | "one") {
             self.repeat = "off".to_string();
@@ -209,6 +215,7 @@ mod tests {
         let mut config = Config::default();
         assert_eq!(config.theme, "system");
         config.theme = "purple".into();
+        config.language = "xx".into();
         config.cache_limit_mb = 0;
         let path = std::env::temp_dir().join(format!("smp-config-{}.json", std::process::id()));
         soundmini_platform::paths::write_text_atomic(
@@ -218,6 +225,7 @@ mod tests {
         .unwrap();
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.theme, "system");
+        assert_eq!(loaded.language, "system");
         assert_eq!(loaded.cache_limit_mb, 2048);
         let _ = std::fs::remove_file(&path);
     }

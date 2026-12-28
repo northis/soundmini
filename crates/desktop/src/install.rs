@@ -3,6 +3,7 @@
 //!
 //! Everything goes to HKCU and `%LOCALAPPDATA%`, so no elevation is needed.
 
+use crate::i18n::tf;
 use crate::paths;
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
@@ -106,7 +107,7 @@ pub fn install_into(dir: &Path, version: &str) -> Result<PathBuf> {
         std::fs::copy(&current, &new)?;
         if !swap_exe(&target).unwrap_or(false) {
             let _ = std::fs::remove_file(&new);
-            bail!("не удалось заменить {}", target.display());
+            bail!(tf("install.replace_failed", &[("file", &target.display())]));
         }
     } else if canonical_path(&current) != target {
         let tmp = dir.join(format!("{}.tmp", paths::EXE_NAME));

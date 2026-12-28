@@ -107,7 +107,7 @@ pub fn create_window(
 }
 
 /// Smallest client layout of the library screen, in DIPs.
-const MIN_SIZE: (f32, f32) = (960.0, 480.0);
+const MIN_SIZE: (f32, f32) = (960.0, 530.0);
 
 /// Give the window its *size* in pixels, or less when the screen is smaller,
 /// and centre it on the screen without the taskbar.

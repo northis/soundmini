@@ -9,6 +9,7 @@
 //! - must be writable or creatable; a folder that does not exist yet is fine,
 //!   the installer creates the whole chain silently.
 
+use crate::i18n::{t, tf};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,16 +33,13 @@ impl PathCheck {
     pub fn message(&self) -> Option<String> {
         match self {
             PathCheck::Ok(_) => None,
-            PathCheck::Empty => Some("Укажите папку для установки".to_string()),
+            PathCheck::Empty => Some(t("path.empty").to_string()),
             PathCheck::Invalid(reason) => Some(reason.clone()),
-            PathCheck::NeedsElevation(where_) => Some(format!(
-                "Папка {where_} требует прав администратора. Программа устанавливается только \
-                 в пользовательскую папку, не требующую прав администратора."
-            )),
-            PathCheck::NotAFolder => {
-                Some("Это файл, а не папка — выберите другую папку.".to_string())
+            PathCheck::NeedsElevation(where_) => {
+                Some(tf("path.needs_admin", &[("folder", where_)]))
             }
-            PathCheck::NotWritable(reason) => Some(format!("Нет доступа к папке: {reason}")),
+            PathCheck::NotAFolder => Some(t("path.is_file").to_string()),
+            PathCheck::NotWritable(reason) => Some(tf("path.no_access", &[("reason", reason)])),
         }
     }
 }
@@ -78,7 +76,7 @@ fn needs_elevation(path: &Path) -> Option<String> {
     // The drive root itself (C:\) and anything directly under it that is a
     // Windows system folder is also off-limits for a user-scope install.
     if is_drive_root(&text) {
-        return Some("корень диска".to_string());
+        return Some(t("path.drive_root").to_string());
     }
     if let Some(system) = lower
         .strip_prefix("c:\\")
@@ -116,7 +114,7 @@ fn writable(path: &Path) -> Result<(), String> {
     while !probe.exists() {
         missing = true;
         let Some(parent) = probe.parent().map(|p| p.to_path_buf()) else {
-            return Err("папка недоступна".to_string());
+            return Err(t("path.unavailable").to_string());
         };
         if parent == probe {
             break;
@@ -124,7 +122,7 @@ fn writable(path: &Path) -> Result<(), String> {
         probe = parent;
     }
     if !probe.is_dir() {
-        return Err("родительский путь — файл".to_string());
+        return Err(t("path.parent_is_file").to_string());
     }
     // Try creating the missing chain (silently, like the installer itself
     // does), remembering what we created so a failed validation rolls back.
@@ -151,7 +149,7 @@ fn writable(path: &Path) -> Result<(), String> {
                     for dir in created_dirs.iter().rev() {
                         let _ = std::fs::remove_dir(dir);
                     }
-                    return Err(format!("не удалось создать папку: {err}"));
+                    return Err(tf("path.create_failed", &[("error", &err)]));
                 }
             }
         }
@@ -189,9 +187,7 @@ pub fn validate(raw: &str) -> PathCheck {
     let expanded = expand_env(trimmed);
     let path = PathBuf::from(&expanded);
     if !path.is_absolute() {
-        return PathCheck::Invalid(
-            "Нужен полный путь, например C:\\Users\\...\\SoundminiPlayer".to_string(),
-        );
+        return PathCheck::Invalid(t("path.not_absolute").to_string());
     }
     if let Some(where_) = needs_elevation(&path) {
         return PathCheck::NeedsElevation(where_);

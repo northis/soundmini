@@ -3,6 +3,7 @@
 //! The dialog shows files and folders as usual (no `FOS_PICKFOLDERS`). The
 //! name field holds a placeholder, so the OK button accepts the open folder.
 
+use crate::i18n::t;
 use std::path::{Path, PathBuf};
 use windows::core::{Result, HSTRING};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
@@ -34,11 +35,9 @@ unsafe fn show_dialog(owner: HWND, initial: &str) -> Result<Option<PathBuf>> {
     dialog.SetOptions(
         options | FOS_NOVALIDATE | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
     )?;
-    dialog.SetTitle(&HSTRING::from(
-        "Откройте папку установки и нажмите «Выбрать папку»",
-    ))?;
-    dialog.SetOkButtonLabel(&HSTRING::from("Выбрать папку"))?;
-    dialog.SetFileName(&HSTRING::from("Текущая папка"))?;
+    dialog.SetTitle(&HSTRING::from(t("picker.title")))?;
+    dialog.SetOkButtonLabel(&HSTRING::from(t("picker.select")))?;
+    dialog.SetFileName(&HSTRING::from(t("picker.current")))?;
     let start = Path::new(initial.trim()).ancestors().find(|p| p.is_dir());
     if let Some(start) = start {
         let item: Result<IShellItem> =
@@ -77,11 +76,11 @@ mod tests {
         let dir = std::env::temp_dir();
         assert_eq!(folder_of(dir.clone()), dir);
         assert_eq!(
-            folder_of(PathBuf::from("C:\\x\\Текущая папка")),
+            folder_of(PathBuf::from("C:\\x\\Current folder")),
             Path::new("C:\\x")
         );
         assert_eq!(
-            folder_of(PathBuf::from("C:\\Текущая папка")),
+            folder_of(PathBuf::from("C:\\Current folder")),
             Path::new("C:\\")
         );
     }

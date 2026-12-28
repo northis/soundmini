@@ -2,6 +2,7 @@
 
 use super::library::rect_str;
 use super::App;
+use crate::i18n::t;
 use crate::{paths, theme, update, win};
 
 /// Actions that cannot run while the `App` is borrowed (they open modal
@@ -10,6 +11,7 @@ use crate::{paths, theme, update, win};
 pub(super) enum DeferredAction {
     BrowseFolder,
     ThemeMenu,
+    LanguageMenu,
 }
 
 impl App {
@@ -58,6 +60,7 @@ impl App {
             // Settings panel.
             "settings_close" => self.close_settings(),
             "theme_menu" => return Some(DeferredAction::ThemeMenu),
+            "language_menu" => return Some(DeferredAction::LanguageMenu),
             "clear_cache" => {
                 if let Ok(dir) = paths::cache_dir() {
                     let _ = crate::api::clear_cache(&dir);
@@ -65,7 +68,7 @@ impl App {
                 if let Ok(dir) = paths::covers_dir() {
                     let _ = crate::api::clear_cache(&dir);
                 }
-                self.toast("Кэш очищен".to_string());
+                self.toast(t("settings.cache_cleared").to_string());
             }
             "logs_toggle" => {
                 self.config.logs = !self.config.logs;

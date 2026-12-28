@@ -3,6 +3,7 @@
 use super::jobs::{send_job, Job};
 use super::{App, Screen};
 use crate::config::Config;
+use crate::i18n::{t, tf};
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::Variant;
@@ -50,7 +51,7 @@ impl App {
             if let Some(claims) = auth::decode_claims(&token) {
                 if auth::is_expired(&claims, chrono::Utc::now().timestamp()) {
                     self.show_login();
-                    self.login.error = Some("Сессия истекла. Войдите снова.".to_string());
+                    self.login.error = Some(t("login.expired").to_string());
                     return;
                 }
                 self.logged_in_email = claims.email;
@@ -79,13 +80,13 @@ impl App {
         self.api.apply(&self.config);
         self.logged_in_email = None;
         self.show_login();
-        self.login.error = Some("Сессия истекла. Войдите снова.".to_string());
+        self.login.error = Some(t("login.expired").to_string());
     }
 
     pub(super) fn do_login(&mut self) {
         let domain = config::server_address(&self.login.domain);
         if domain.is_empty() {
-            self.login.error = Some("Укажите адрес сервера".to_string());
+            self.login.error = Some(t("login.address_empty").to_string());
             return;
         }
         self.config.domain = domain.clone();
@@ -113,10 +114,12 @@ impl App {
             Ok(true) => self.after_install_or_login(),
             // The token must not travel without HTTPS.
             Ok(false) if self.config.base_url().starts_with("http://") => {
-                self.login.error = Some("По этому адресу нет сервера Soundmini.".to_string());
+                self.login.error = Some(t("login.not_soundmini").to_string());
             }
             Ok(false) => self.login_in_browser(),
-            Err(err) => self.login.error = Some(format!("Нет связи с сервером. {err}")),
+            Err(err) => {
+                self.login.error = Some(tf("login.no_connection", &[("error", &err)]));
+            }
         }
     }
 
@@ -137,10 +140,7 @@ impl App {
     pub(super) fn login_returned_nothing(&mut self) {
         if self.screen == Screen::Login {
             self.login.waiting = false;
-            self.login.error = Some(
-                "Браузер не передал данные входа. Возможно, сервер Soundmini нужно обновить."
-                    .to_string(),
-            );
+            self.login.error = Some(t("login.no_token").to_string());
             self.invalidate();
         }
     }
@@ -198,7 +198,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text_wrap(
-            "Укажите адрес сервера. Если нужен вход, откроется браузер",
+            t("login.note"),
             Rect::new(card.l + 76.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -206,7 +206,7 @@ impl App {
         );
         let label = Rect::new(card.l + 24.0, card.t + 96.0, card.r - 24.0, card.t + 116.0);
         self.paint.text(
-            "Адрес сервера",
+            t("login.address"),
             label,
             12.0,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -225,7 +225,7 @@ impl App {
             );
         } else if self.login.waiting {
             self.paint.text(
-                "Ожидаем вход в браузере…",
+                t("login.waiting"),
                 Rect::new(card.l + 24.0, card.t + 166.0, card.r - 24.0, card.t + 186.0),
                 12.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
@@ -237,11 +237,11 @@ impl App {
         // The browser window may be closed without a login, so the button stays
         // enabled while the app waits.
         let label = if self.login.connecting {
-            "Подключение…"
+            t("login.connecting")
         } else if self.login.waiting {
-            "Открыть браузер ещё раз"
+            t("login.browser_again")
         } else {
-            "Подключиться"
+            t("login.connect")
         };
         self.draw_button(
             "login_submit",

@@ -3,6 +3,7 @@
 use super::jobs::{send_job, Job};
 use super::App;
 use crate::api::Track;
+use crate::i18n::t;
 use crate::{paths, win};
 use std::path::PathBuf;
 
@@ -94,7 +95,7 @@ impl App {
         if !self.player.begin_download(track.id) {
             return;
         }
-        self.toast("Загрузка трека…".to_string());
+        self.toast(t("player.loading_track").to_string());
         let api = self.api.clone();
         let config = self.config.clone();
         let hwnd: isize = self.hwnd.0 as isize;

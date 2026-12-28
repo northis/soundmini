@@ -4,8 +4,10 @@ use super::{App, Screen};
 use crate::api::{Playlist, ServerVersion, SyncJob, Track};
 use crate::config::Config;
 use crate::covers::{CoverImage, Kind};
+use crate::i18n::tf;
 use crate::update;
 use anyhow::Result;
+use soundmini_platform::os_error::english;
 use std::path::PathBuf;
 use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
@@ -18,9 +20,9 @@ pub(super) enum Job {
     /// Does the server at this address open without a login?
     ServerOpen(String, Result<bool>),
     UpdateCheck(Option<update::Release>),
-    UpdateError(String),
+    UpdateError(anyhow::Error),
     UpdateDownloaded,
-    UpdateFailed(String),
+    UpdateFailed(anyhow::Error),
     CacheDone(Track, Result<u64>),
     /// The audio file is on disk now; the UI starts playback on its own thread.
     TrackReady(PathBuf, f64),
@@ -124,25 +126,32 @@ impl App {
                         crate::log::write(&format!("update: {} is available", release.tag));
                     }
                 }
-                Job::UpdateError(message) => {
+                Job::UpdateError(err) => {
                     self.updater.fail_check();
-                    crate::log::write(&format!("update: check failed: {message}"));
-                    self.toast(format!("Не удалось проверить обновления: {message}"));
+                    crate::log::write(&format!("update: check failed: {}", english(err.as_ref())));
+                    self.toast(tf("update.check_failed", &[("error", &err)]));
                 }
                 Job::UpdateDownloaded => {
                     self.updater.end_download();
                     self.restart_into_update();
                 }
-                Job::UpdateFailed(message) => {
+                Job::UpdateFailed(err) => {
                     self.updater.end_download();
-                    crate::log::write(&format!("update: download failed: {message}"));
-                    self.toast(format!("Не удалось скачать обновление: {message}"));
+                    crate::log::write(&format!(
+                        "update: download failed: {}",
+                        english(err.as_ref())
+                    ));
+                    self.toast(tf("update.download_failed", &[("error", &err)]));
                 }
                 Job::CacheDone(track, result) => {
                     self.player.end_download();
                     if let Err(err) = result {
-                        crate::log::write(&format!("track {}: download failed: {err}", track.id));
-                        self.toast(format!("Не удалось сохранить трек: {err}"));
+                        let reason = english(err.as_ref());
+                        crate::log::write(&format!(
+                            "track {}: download failed: {reason}",
+                            track.id
+                        ));
+                        self.toast(tf("player.track_failed", &[("error", &err)]));
                     }
                 }
                 Job::Installed(Ok(exe)) => {

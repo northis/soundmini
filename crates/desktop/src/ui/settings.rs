@@ -1,7 +1,8 @@
 //! The settings panel and the theme.
 
 use super::self_update::UpdateState;
-use super::App;
+use super::{App, Screen};
+use crate::i18n::{self, t, tf};
 use crate::paint::{Color, Rect};
 use crate::theme::Palette;
 use crate::widgets::{icon, Variant};
@@ -11,20 +12,38 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 /// Values and labels of the theme setting.
-pub(super) const THEMES: [(&str, &str); 3] = [
-    ("system", "Системная"),
-    ("light", "Светлая"),
-    ("dark", "Тёмная"),
-];
+pub(super) fn themes() -> [(&'static str, &'static str); 3] {
+    [
+        ("system", t("settings.theme_system")),
+        ("light", t("settings.theme_light")),
+        ("dark", t("settings.theme_dark")),
+    ]
+}
+
+/// Values and labels of the language setting. Each language has its own name,
+/// so that a user finds it in any interface language.
+pub(super) fn languages() -> Vec<(&'static str, &'static str)> {
+    let system = (i18n::SYSTEM, t("settings.language_system"));
+    let known = i18n::LANGUAGES.iter().map(|l| (l.code, l.name));
+    std::iter::once(system).chain(known).collect()
+}
+
+/// Label of the chosen *value*; the first option is the default one.
+fn label_of(options: &[(&'static str, &'static str)], value: &str) -> &'static str {
+    let chosen = options.iter().find(|(option, _)| *option == value);
+    chosen.unwrap_or(&options[0]).1
+}
 
 fn format_bytes(bytes: u64) -> String {
     const MB: u64 = 1024 * 1024;
     if bytes < MB {
-        format!("{} КБ", (bytes / 1024).max(1))
+        tf("size.kb", &[("value", &(bytes / 1024).max(1))])
     } else if bytes < 1024 * MB {
-        format!("{:.1} МБ", bytes as f64 / MB as f64)
+        let value = format!("{:.1}", bytes as f64 / MB as f64);
+        tf("size.mb", &[("value", &value)])
     } else {
-        format!("{:.2} ГБ", bytes as f64 / (1024 * MB) as f64)
+        let value = format!("{:.2}", bytes as f64 / (1024 * MB) as f64);
+        tf("size.gb", &[("value", &value)])
     }
 }
 
@@ -42,6 +61,17 @@ impl App {
         self.invalidate();
     }
 
+    pub(super) fn set_language(&mut self, language: &str) {
+        self.config.language = language.to_string();
+        let _ = self.config.save();
+        i18n::apply(language);
+        // The message about the folder is already a text.
+        if self.screen == Screen::Install {
+            self.install.dir_changed();
+        }
+        self.invalidate();
+    }
+
     /// Keep the native title bar in tone with the app theme.
     fn apply_titlebar_theme(&self) {
         let (dark, caption, text) = theme::titlebar_colors(&self.config.theme);
@@ -53,7 +83,7 @@ impl App {
         self.paint
             .fill_rect(Rect::new(0.0, 0.0, w, h), Color(0.0, 0.0, 0.0, 0.35));
         let pw = 440.0f32.min(w - 40.0);
-        let ph = 440.0f32.min(h - 40.0);
+        let ph = 482.0f32.min(h - 40.0);
         let panel = Rect::new(
             (w - pw) / 2.0,
             (h - ph) / 2.0,
@@ -64,7 +94,7 @@ impl App {
         self.paint.fill_round(panel, 14.0, p.panel);
         self.paint.stroke_round(panel, 14.0, p.border, 1.0);
         self.paint.text(
-            "Настройки",
+            t("settings.title"),
             Rect::new(
                 panel.l + 20.0,
                 panel.t + 14.0,
@@ -92,43 +122,58 @@ impl App {
         );
 
         let mut y = panel.t + 56.0;
-        let theme_label = THEMES
-            .iter()
-            .find(|(value, _)| *value == self.config.theme)
-            .map_or(THEMES[0].1, |(_, label)| label);
+        let language = label_of(&languages(), &self.config.language);
+        let theme = label_of(&themes(), &self.config.theme);
         let usage = paths::cache_dir()
             .map(|d| crate::api::cache_usage(&d) + crate::api::cache_usage(&d.join("covers")))
             .unwrap_or(0);
         let updates = match (self.updater.available(), self.updater.state()) {
-            (_, UpdateState::Checking) => "Обновления: проверка…".to_string(),
-            (_, UpdateState::Downloading) => "Обновления: загрузка…".to_string(),
-            (Some(release), _) => format!("Обновления: есть версия {}", release.version),
-            _ if self.updater.is_checked() => "Обновления: новых версий нет".to_string(),
-            _ => "Обновления".to_string(),
+            (_, UpdateState::Checking) => t("settings.updates_checking").to_string(),
+            (_, UpdateState::Downloading) => t("settings.updates_downloading").to_string(),
+            (Some(release), _) => tf(
+                "settings.updates_available",
+                &[("version", &release.version)],
+            ),
+            _ if self.updater.is_checked() => t("settings.updates_none").to_string(),
+            _ => t("settings.updates").to_string(),
         };
+        let update_label = self.update_label();
         let rows = [
             (
+                "language_menu",
+                tf("settings.language", &[("value", &language)]),
+                t("settings.select"),
+                true,
+            ),
+            (
                 "theme_menu",
-                format!("Тема: {theme_label}"),
-                "Выбрать",
+                tf("settings.theme", &[("value", &theme)]),
+                t("settings.select"),
                 true,
             ),
             (
                 "clear_cache",
-                format!("Кэш музыки: {}", format_bytes(usage)),
-                "Очистить",
+                tf("settings.cache", &[("size", &format_bytes(usage))]),
+                t("settings.cache_clear"),
                 usage > 0,
             ),
             (
                 "domain_edit",
-                format!("Сервер: {}", self.config.domain),
-                "Изменить",
+                tf("settings.server", &[("address", &self.config.domain)]),
+                t("settings.server_change"),
                 true,
             ),
-            ("update_check", updates, "Проверить", self.updater.is_idle()),
+            (
+                "update_check",
+                updates,
+                t("settings.updates_check"),
+                self.updater.is_idle(),
+            ),
         ];
-        let open_logs = "Открыть папку";
-        let actions = [rows[0].2, rows[1].2, rows[2].2, rows[3].2, open_logs];
+        let open_logs = t("settings.log_open");
+        let mut actions = vec![open_logs];
+        actions.extend(rows.iter().map(|row| row.2));
+        actions.extend(update_label.as_deref());
         let action_w = widgets::button_width(&self.paint, &actions, 12.5, 100.0);
         for (id, label, action, enabled) in rows {
             let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
@@ -140,7 +185,10 @@ impl App {
                 p.text,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             );
-            self.draw_button(id, button, action, (Variant::Default, 12.5), enabled, p);
+            match &update_label {
+                Some(label) if id == "update_check" => self.draw_update_button(button, label, p),
+                _ => self.draw_button(id, button, action, (Variant::Default, 12.5), enabled, p),
+            }
             y += 42.0;
         }
         let button = Rect::new(panel.r - 20.0 - action_w, y, panel.r - 20.0, y + 34.0);
@@ -149,7 +197,7 @@ impl App {
         let state = self.control_state("logs_toggle", true);
         widgets::checkbox(&self.paint, &p, toggle, self.config.logs, state);
         self.paint.text(
-            "Вести журнал событий",
+            t("settings.log"),
             Rect::new(toggle.l + 26.0, toggle.t, toggle.r, toggle.b),
             13.0,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -161,10 +209,10 @@ impl App {
         y += 42.0;
         // Login status.
         let status = match &self.logged_in_email {
-            Some(email) if !email.is_empty() => format!("Вошёл как {email}"),
+            Some(email) if !email.is_empty() => tf("settings.logged_in_as", &[("email", email)]),
             _ => match self.config.token {
-                Some(_) => "Вошёл".to_string(),
-                None => "Вход не нужен".to_string(),
+                Some(_) => t("settings.logged_in").to_string(),
+                None => t("settings.no_login").to_string(),
             },
         };
         self.paint.text(
@@ -180,7 +228,7 @@ impl App {
         self.draw_button(
             "logout",
             logout,
-            "Выйти",
+            t("settings.logout"),
             (Variant::Danger, 13.0),
             self.config.token.is_some(),
             p,
@@ -191,12 +239,17 @@ impl App {
         let player = (format!("v{version}"), short);
         let server = self.server_version.clone();
         let server = server.map_or(
-            ("нет данных".to_string(), String::new()),
+            (t("settings.no_data").to_string(), String::new()),
             |server| (server.tag, server.short),
         );
         let builds = [
-            ("Плеер", player, "app_version", "app_commit"),
-            ("Сервер", server, "server_version", "server_commit"),
+            (t("settings.player"), player, "app_version", "app_commit"),
+            (
+                t("settings.server_name"),
+                server,
+                "server_version",
+                "server_commit",
+            ),
         ];
         let mut top = panel.b - 60.0;
         for (name, (version, commit), version_id, commit_id) in builds {
@@ -225,8 +278,8 @@ mod tests {
 
     #[test]
     fn sizes_are_readable() {
-        assert_eq!(format_bytes(0), "1 КБ");
-        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 МБ");
-        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 ГБ");
+        assert_eq!(format_bytes(0), "1 KB");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
     }
 }

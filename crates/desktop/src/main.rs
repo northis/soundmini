@@ -16,6 +16,8 @@ mod covers;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
+mod i18n;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod log;
@@ -63,6 +65,7 @@ fn main() {
         return;
     }
     win::use_per_monitor_dpi();
+    i18n::apply(&config::Config::load_default().language);
     if args.first().map(|a| a == "uninstall").unwrap_or(false) {
         let quiet = args.iter().any(|a| a == "--quiet");
         let yes = args.iter().any(|a| a == "--yes");

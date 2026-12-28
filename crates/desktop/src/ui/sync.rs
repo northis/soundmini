@@ -3,11 +3,13 @@
 use super::jobs::{send_job, Job};
 use super::App;
 use crate::api::SyncJob;
+use crate::i18n::{t, tf};
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::{icon, Variant};
 use crate::win;
 use anyhow::Result;
+use std::fmt::Display;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING,
 };
@@ -35,7 +37,7 @@ impl App {
         self.sync = Some(Sync {
             running: true,
             hidden: false,
-            text: "Синхронизация…".to_string(),
+            text: t("sync.running").to_string(),
             progress: 0.0,
             until: None,
         });
@@ -74,7 +76,9 @@ impl App {
             let names = names.map(str::trim).into_iter().filter(|n| !n.is_empty());
             let current = names.collect::<Vec<_>>().join(" — ");
             if !current.is_empty() {
-                sync.text = format!("{} из {} · {current}", job.completed, job.total);
+                let counts: [(&str, &dyn Display); 2] =
+                    [("completed", &job.completed), ("total", &job.total)];
+                sync.text = format!("{} · {current}", tf("sync.progress", &counts));
             }
             return;
         }
@@ -88,19 +92,16 @@ impl App {
                 return;
             }
             sync.hidden = false;
-            sync.text = format!("Ошибка синхронизации: {error}");
+            sync.text = tf("sync.failed", &[("error", &error)]);
             return;
         }
         crate::log::write(&format!("sync: finished, {} tracks added", job.added));
         sync.hidden = false;
         sync.progress = 1.0;
         sync.text = if job.limit_reached {
-            format!(
-                "Добавлено {}. Достигнут MAX_DOWNLOADS: нажмите «Синхронизировать» ещё раз",
-                job.added
-            )
+            tf("sync.limit", &[("added", &job.added)])
         } else {
-            format!("Готово: добавлено {}", job.added)
+            tf("sync.done", &[("added", &job.added)])
         };
         sync.until = Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
         self.start_reload();

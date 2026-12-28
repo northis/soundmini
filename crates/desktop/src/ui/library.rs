@@ -3,10 +3,10 @@
 use super::jobs::{send_job, Job};
 use super::player_bar::PLAYER_H;
 use super::playlist_menu::{MENU_ROWS, MENU_ROW_H, MENU_W};
-use super::self_update::UpdateState;
 use super::sync::{Sync, SYNC_H};
 use super::track_list::HEAD_H;
 use super::App;
+use crate::i18n::t;
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::{icon, Variant};
@@ -127,22 +127,15 @@ impl App {
             .catalog
             .playlist()
             .map(|pl| format!("{} ({})", pl.name, pl.track_count))
-            .unwrap_or_else(|| "Плейлист".to_string());
+            .unwrap_or_else(|| t("library.playlist").to_string());
         let bar_button = |l: f32, w: f32| Rect::new(l, 9.0, l + w, TOPBAR_H - 9.0);
         let sorts = [
             ("#", "sort_number"),
-            ("Название", "sort_title"),
-            ("Исполнитель", "sort_artist"),
+            (t("library.sort_title"), "sort_title"),
+            (t("library.sort_artist"), "sort_artist"),
         ];
         // Right side: version, update, theme, settings.
-        let downloading = self.updater.state() == UpdateState::Downloading;
-        let update_label = self.updater.available().map(|release| {
-            if downloading {
-                "Обновление…".to_string()
-            } else {
-                format!("{} ↓", release.version)
-            }
-        });
+        let update_label = self.update_label();
         let settings = bar_button(w - 12.0 - 34.0, 34.0);
         let theme_btn = bar_button(settings.l - 8.0 - 34.0, 34.0);
         // Labels keep their full width; in a narrow window the playlist shrinks.
@@ -163,8 +156,7 @@ impl App {
         if let Some(label) = update_label {
             let update_w = self.label_width(&label);
             let update = bar_button(theme_btn.l - 8.0 - update_w, update_w);
-            let idle = self.updater.is_idle();
-            self.draw_button("update", update, &label, (Variant::Accent, 12.0), idle, p);
+            self.draw_update_button(update, &label, p);
             room -= update_w;
             version_r = update.l - 12.0;
         }
@@ -235,11 +227,7 @@ impl App {
         };
         self.draw_button("sort_dir", dir, arrow, (Variant::Default, 12.0), true, p);
 
-        let sun_moon = if theme::is_dark(&self.config.theme) {
-            icon::SUN
-        } else {
-            icon::MOON
-        };
+        let sun_moon = theme::cycle_icon(&self.config.theme);
         self.draw_button("theme", theme_btn, sun_moon, icon_style, true, p);
         self.draw_button("settings", settings, icon::SETTINGS, icon_style, true, p);
         let version_l = version_r - version_w;

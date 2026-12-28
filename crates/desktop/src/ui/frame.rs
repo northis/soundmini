@@ -4,6 +4,7 @@ use super::layout::is_field;
 use super::player_bar::PLAYER_H;
 use super::{App, Screen};
 use crate::covers::CoverImage;
+use crate::i18n::{t, tf};
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::Variant;
@@ -154,35 +155,35 @@ impl App {
     /// What an icon button does, for the tooltip.
     fn tooltip(&self, id: &str) -> Option<String> {
         let text = match id {
-            "refresh" => "Обновить список",
-            "sync" => "Синхронизировать: скачать новые треки из плейлиста",
-            "sync_hide" => "Скрыть",
-            "version" | "app_version" | "server_version" => "Открыть релиз на GitHub",
-            "app_commit" | "server_commit" => "Открыть коммит на GitHub",
+            "refresh" => t("tooltip.refresh"),
+            "sync" => t("tooltip.sync"),
+            "sync_hide" => t("tooltip.hide"),
+            "version" | "app_version" | "server_version" => t("tooltip.release"),
+            "app_commit" | "server_commit" => t("tooltip.commit"),
             "update" => {
                 let release = self.updater.available()?;
-                return Some(format!("Обновить до версии {}", release.version));
+                return Some(tf("tooltip.update", &[("version", &release.version)]));
             }
-            "sort_number" => "Сортировать по номеру",
-            "sort_dir" if self.config.sort_dir == "asc" => "По возрастанию",
-            "sort_dir" => "По убыванию",
-            "theme" if theme::is_dark(&self.config.theme) => "Светлая тема",
-            "theme" => "Тёмная тема",
-            "settings" => "Настройки",
-            "settings_close" => "Закрыть (Esc)",
-            "prev" => "Предыдущий трек",
-            "play" if self.player.is_playing() => "Пауза (пробел)",
-            "play" => "Воспроизвести (пробел)",
-            "next" => "Следующий трек",
+            "sort_number" => t("tooltip.sort_number"),
+            "sort_dir" if self.config.sort_dir == "asc" => t("tooltip.ascending"),
+            "sort_dir" => t("tooltip.descending"),
+            "theme" if theme::is_dark(&self.config.theme) => t("tooltip.theme_light"),
+            "theme" => t("tooltip.theme_dark"),
+            "settings" => t("tooltip.settings"),
+            "settings_close" => t("tooltip.close"),
+            "prev" => t("tooltip.previous"),
+            "play" if self.player.is_playing() => t("tooltip.pause"),
+            "play" => t("tooltip.play"),
+            "next" => t("tooltip.next"),
             "repeat" => match self.config.repeat.as_str() {
-                "all" => "Повтор: все треки",
-                "one" => "Повтор: один трек",
-                _ => "Повтор выключен",
+                "all" => t("tooltip.repeat_all"),
+                "one" => t("tooltip.repeat_one"),
+                _ => t("tooltip.repeat_off"),
             },
-            "shuffle" if self.config.shuffle => "Случайный порядок включён",
-            "shuffle" => "Случайный порядок выключен",
-            "mute" if self.is_muted() => "Включить звук",
-            "mute" => "Выключить звук",
+            "shuffle" if self.config.shuffle => t("tooltip.shuffle_on"),
+            "shuffle" => t("tooltip.shuffle_off"),
+            "mute" if self.is_muted() => t("tooltip.unmute"),
+            "mute" => t("tooltip.mute"),
             _ => return None,
         };
         Some(text.to_string())

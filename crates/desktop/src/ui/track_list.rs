@@ -3,6 +3,7 @@
 use super::App;
 use crate::api::Track;
 use crate::covers::Kind;
+use crate::i18n::t;
 use crate::paint::Rect;
 use crate::theme::Palette;
 use windows::Win32::Graphics::DirectWrite::{
@@ -15,15 +16,17 @@ pub(super) const ROW_H: f32 = 52.0;
 pub(super) const HEAD_H: f32 = 30.0;
 
 /// Column headers of the track list.
-const HEADERS: [&str; 7] = [
-    "Название",
-    "Альбом",
-    "Год",
-    "Формат",
-    "Битрейт",
-    "Частота",
-    "Время",
-];
+fn headers() -> [&'static str; 7] {
+    [
+        t("column.title"),
+        t("column.album"),
+        t("column.year"),
+        t("column.format"),
+        t("column.bitrate"),
+        t("column.sample_rate"),
+        t("column.time"),
+    ]
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Columns {
@@ -73,16 +76,17 @@ impl App {
             let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
             right - min.max(self.paint.measure_text(label, 11.5, weight) + 2.0)
         };
+        let headers = headers();
         let time_r = w - 44.0;
-        let time_l = column(time_r, HEADERS[6], 44.0);
+        let time_l = column(time_r, headers[6], 44.0);
         let sample_r = time_l - gap;
-        let sample_l = column(sample_r, HEADERS[5], 60.0);
+        let sample_l = column(sample_r, headers[5], 60.0);
         let bitrate_r = sample_l - gap;
-        let bitrate_l = column(bitrate_r, HEADERS[4], 62.0);
+        let bitrate_l = column(bitrate_r, headers[4], 62.0);
         let format_r = bitrate_l - gap;
-        let format_l = column(format_r, HEADERS[3], 44.0);
+        let format_l = column(format_r, headers[3], 44.0);
         let year_r = format_l - gap;
-        let year_l = column(year_r, HEADERS[2], 34.0);
+        let year_l = column(year_r, headers[2], 34.0);
         let album_r = year_l - gap;
         let album_l = album_r - ((album_r - title_l) * 0.35).min(320.0);
         Columns {
@@ -107,11 +111,12 @@ impl App {
     }
 
     pub(super) fn draw_header(&self, p: Palette, c: Columns) {
+        let headers = headers();
         let y = self.layout.head.t;
         let rect = |l: f32, r: f32| Rect::new(l, y, r, y + HEAD_H);
         let style = (11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, p.muted);
         self.paint.text(
-            HEADERS[0],
+            headers[0],
             rect(c.title_l, c.title_r),
             style.0,
             style.1,
@@ -119,7 +124,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            HEADERS[1],
+            headers[1],
             rect(c.album_l, c.album_r),
             style.0,
             style.1,
@@ -127,7 +132,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            HEADERS[2],
+            headers[2],
             rect(c.year_l, c.year_r),
             style.0,
             style.1,
@@ -135,7 +140,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            HEADERS[3],
+            headers[3],
             rect(c.format_l, c.format_r),
             style.0,
             style.1,
@@ -143,7 +148,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            HEADERS[4],
+            headers[4],
             rect(c.bitrate_l, c.bitrate_r),
             style.0,
             style.1,
@@ -151,7 +156,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text(
-            HEADERS[5],
+            headers[5],
             rect(c.sample_l, c.sample_r),
             style.0,
             style.1,
@@ -159,7 +164,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text_right(
-            HEADERS[6],
+            headers[6],
             rect(c.time_l, c.time_r),
             style.0,
             style.1,
@@ -177,7 +182,7 @@ impl App {
             {
                 let list = self.layout.list;
                 self.paint.text_center(
-                    "Не удалось загрузить библиотеку",
+                    t("library.failed"),
                     Rect::new(0.0, list.t + 40.0, list.r, list.t + 80.0),
                     18.0,
                     DWRITE_FONT_WEIGHT_BOLD,
@@ -192,7 +197,7 @@ impl App {
                 );
             } else if self.catalog.loaded {
                 self.paint.text_center(
-                    "Библиотека пуста",
+                    t("library.empty"),
                     Rect::new(
                         0.0,
                         self.layout.list.t,
@@ -204,7 +209,7 @@ impl App {
                     p.text,
                 );
                 self.paint.text_center(
-                    "Добавьте треки в папку библиотеки на сервере.",
+                    t("library.empty_hint"),
                     Rect::new(
                         0.0,
                         self.layout.list.t + 122.0,
@@ -217,7 +222,7 @@ impl App {
                 );
             } else {
                 self.paint.text_center(
-                    "Загрузка…",
+                    t("library.loading"),
                     Rect::new(
                         0.0,
                         self.layout.list.t,

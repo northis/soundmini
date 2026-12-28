@@ -119,8 +119,12 @@ browser engine and needs no administrator rights.
 
 The player checks GitHub Releases every hour. You can also start the check in the
 settings. When a new version is available, a button with its number appears in
-the top bar. The button downloads the new version and restarts the player at the
-same position.
+the top bar and in the settings. The button downloads the new version and restarts
+the player at the same position.
+
+The interface is in English or Russian. The player uses the Windows display
+language, and English for all other languages. You can change the language and the
+theme in the installer and in the settings.
 
 The player writes its main events to a log in
 `%LOCALAPPDATA%\Soundmini Player\logs` and deletes log files older than a week.

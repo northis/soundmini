@@ -2,7 +2,11 @@
 
 use super::jobs::{send_job, Job};
 use super::App;
+use crate::i18n::t;
+use crate::paint::Rect;
+use crate::theme::Palette;
 use crate::update::Release;
+use crate::widgets::Variant;
 use crate::{update, win};
 use soundmini_platform::version::is_newer;
 use std::time::{Duration, Instant};
@@ -96,7 +100,7 @@ impl App {
         std::thread::spawn(move || {
             let payload = match update::latest_release() {
                 Ok(release) => Job::UpdateCheck(Some(release)),
-                Err(err) => Job::UpdateError(err.to_string()),
+                Err(err) => Job::UpdateError(err),
             };
             send_job(hwnd, payload);
             win::wake(hwnd, win::WM_SMP_DATA);
@@ -111,11 +115,27 @@ impl App {
         std::thread::spawn(move || {
             let payload = match update::download_into_place(&release) {
                 Ok(()) => Job::UpdateDownloaded,
-                Err(err) => Job::UpdateFailed(err.to_string()),
+                Err(err) => Job::UpdateFailed(err),
             };
             send_job(hwnd, payload);
             win::wake(hwnd, win::WM_SMP_DATA);
         });
+    }
+
+    /// Text of the update button, None when there is no newer version.
+    pub(super) fn update_label(&self) -> Option<String> {
+        let release = self.updater.available()?;
+        Some(if self.updater.state() == UpdateState::Downloading {
+            t("update.installing").to_string()
+        } else {
+            format!("{} ↓", release.version)
+        })
+    }
+
+    /// The same button in the top bar and in the settings.
+    pub(super) fn draw_update_button(&mut self, rect: Rect, label: &str, p: Palette) {
+        let idle = self.updater.is_idle();
+        self.draw_button("update", rect, label, (Variant::Accent, 12.0), idle, p);
     }
 
     fn run_update(&mut self) {
@@ -129,7 +149,7 @@ impl App {
             let _ = update::restart();
         } else {
             crate::log::write("update: cannot replace the exe");
-            self.toast("Не удалось заменить exe".to_string());
+            self.toast(t("update.replace_failed").to_string());
         }
         unsafe { PostQuitMessage(0) };
     }

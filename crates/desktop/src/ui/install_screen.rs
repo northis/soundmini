@@ -2,10 +2,11 @@
 
 use super::jobs::{send_job, Job};
 use super::App;
+use crate::i18n::{t, tf};
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::Variant;
-use crate::{install, paths, update, validate, widgets, win};
+use crate::{i18n, install, paths, theme, update, validate, widgets, win};
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::DirectWrite::{
@@ -92,7 +93,7 @@ impl App {
             }
             Ok(None) => {}
             Err(err) => {
-                self.install.error = Some(format!("Не удалось открыть диалог: {err}"));
+                self.install.error = Some(tf("install.dialog_failed", &[("error", &err)]));
             }
         }
     }
@@ -118,6 +119,23 @@ impl App {
         });
     }
 
+    /// The language and the theme in the top right corner of the *card*.
+    fn draw_install_options(&mut self, card: Rect, p: Palette) {
+        let enabled = !self.install.running;
+        let (top, bottom) = (card.t + 16.0, card.t + 46.0);
+        let theme = Rect::new(card.r - 24.0 - 34.0, top, card.r - 24.0, bottom);
+        let names = i18n::LANGUAGES.each_ref().map(|language| language.name);
+        let right = theme.l - 8.0;
+        let left = right - widgets::button_width(&self.paint, &names, 12.5, 80.0);
+        let language = Rect::new(left, top, right, bottom);
+        let name = i18n::current().name;
+        let style = (Variant::Default, 12.5);
+        self.draw_button("language_menu", language, name, style, enabled, p);
+        let sun_moon = theme::cycle_icon(&self.config.theme);
+        let style = (Variant::Default, 14.0);
+        self.draw_button("theme", theme, sun_moon, style, enabled, p);
+    }
+
     pub(super) fn draw_install(&mut self, p: Palette, size: (f32, f32)) {
         let (w, h) = size;
         self.layout.buttons.clear();
@@ -135,6 +153,7 @@ impl App {
             Rect::new(card.l + 24.0, card.t + 24.0, card.l + 66.0, card.t + 66.0),
             p,
         );
+        self.draw_install_options(card, p);
         self.paint.text(
             "Soundmini Player",
             Rect::new(card.l + 78.0, card.t + 22.0, card.r - 24.0, card.t + 50.0),
@@ -144,7 +163,7 @@ impl App {
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
         self.paint.text_wrap(
-            "Установка только для текущего пользователя, без прав администратора",
+            t("install.note"),
             Rect::new(card.l + 78.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -154,14 +173,14 @@ impl App {
         // Install path: label, editable field, browse button, inline error.
         let dir_label = Rect::new(card.l + 24.0, card.t + 92.0, card.r - 24.0, card.t + 112.0);
         self.paint.text(
-            "Папка установки",
+            t("install.folder"),
             dir_label,
             12.0,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             p.muted,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let browse_w = widgets::button_width(&self.paint, &["Обзор…"], 13.0, 92.0);
+        let browse_w = widgets::button_width(&self.paint, &[t("install.browse")], 13.0, 92.0);
         let field_rect = Rect::new(
             card.l + 24.0,
             card.t + 114.0,
@@ -185,14 +204,14 @@ impl App {
         self.draw_field(
             "install_dir",
             field_rect,
-            "C:\\Users\\Имя\\AppData\\Local\\Programs\\SoundminiPlayer",
+            t("install.folder_example"),
             path_error,
             p,
         );
         self.draw_button(
             "browse",
             browse_rect,
-            "Обзор…",
+            t("install.browse"),
             (Variant::Default, 13.0),
             !self.install.running,
             p,
@@ -225,7 +244,7 @@ impl App {
             toggle_state,
         );
         self.paint.text(
-            "Ярлык на рабочем столе",
+            t("install.desktop_shortcut"),
             Rect::new(
                 card.l + 24.0 + 26.0,
                 card.t + 212.0,
@@ -245,7 +264,7 @@ impl App {
             self.layout.buttons.insert("desktop_toggle", checkbox_rect);
         }
         self.paint.text_wrap(
-            "Ярлыки в меню «Пуск» и деинсталлятор создаются всегда.",
+            t("install.shortcuts_note"),
             Rect::new(card.l + 24.0, card.t + 242.0, card.r - 24.0, card.t + 274.0),
             12.0,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -254,7 +273,7 @@ impl App {
 
         // Install button: disabled while installing or while the path is bad.
         let can_install = !self.install.running && self.install.path_check.is_ok();
-        let ok_labels = ["Установить", "Установка…"];
+        let ok_labels = [t("install.start"), t("install.running")];
         let ok_w = widgets::button_width(&self.paint, &ok_labels, 14.0, 170.0);
         let ok_r = card.r - 24.0;
         let ok_rect = Rect::new(ok_r - ok_w, card.b - 60.0, ok_r, card.b - 20.0);
