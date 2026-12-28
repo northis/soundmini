@@ -1,6 +1,7 @@
 //! YouTube Music: search and playlist download through yt-dlp.
 
 use serde_json::Value;
+use soundmini_platform::{base64, dpapi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -40,8 +41,9 @@ impl YtSearch {
             return Ok(None);
         };
         let encoded = bundle.strip_prefix("dpapi:").unwrap_or(bundle);
-        let bytes = decode_b64(encoded).map_err(|e| format!("bad cookie bundle: {e}"))?;
-        let plain = unprotect(&bytes).map_err(|e| format!("cannot decrypt cookie bundle: {e}"))?;
+        let bytes = base64::decode(encoded).map_err(|e| format!("bad cookie bundle: {e}"))?;
+        let plain =
+            dpapi::unprotect(&bytes).map_err(|e| format!("cannot decrypt cookie bundle: {e}"))?;
         let dir = std::env::temp_dir().join("soundmini");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("cookies-{}.txt", std::process::id()));
@@ -423,94 +425,6 @@ impl Drop for BundleFile {
     }
 }
 
-fn decode_b64(text: &str) -> Result<Vec<u8>, String> {
-    fn val(c: u8) -> Option<u8> {
-        match c {
-            b'A'..=b'Z' => Some(c - b'A'),
-            b'a'..=b'z' => Some(c - b'a' + 26),
-            b'0'..=b'9' => Some(c - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let Some(a) = val(bytes[i]) else {
-            return Err("invalid base64".into());
-        };
-        let b = val(*bytes.get(i + 1).unwrap_or(&b'A')).unwrap_or(0);
-        out.push((a << 2) | (b >> 4));
-        if i + 2 < bytes.len() && bytes[i + 2] != b'=' {
-            let c = val(bytes[i + 2]).unwrap_or(0);
-            out.push((b << 4) | (c >> 2));
-            if i + 3 < bytes.len() && bytes[i + 3] != b'=' {
-                let d = val(bytes[i + 3]).unwrap_or(0);
-                out.push((c << 6) | d);
-            }
-        }
-        i += 4;
-    }
-    Ok(out)
-}
-
-#[cfg(windows)]
-fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
-    #[repr(C)]
-    struct Blob {
-        cb: u32,
-        data: *mut u8,
-    }
-    #[link(name = "crypt32")]
-    extern "system" {
-        fn CryptUnprotectData(
-            input: *const Blob,
-            desc: *mut *mut u16,
-            entropy: *const Blob,
-            reserved: *const std::ffi::c_void,
-            prompt: *const std::ffi::c_void,
-            flags: u32,
-            output: *mut Blob,
-        ) -> i32;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LocalFree(ptr: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
-    }
-    let input = Blob {
-        cb: data.len() as u32,
-        data: data.as_ptr() as *mut u8,
-    };
-    let mut output = Blob {
-        cb: 0,
-        data: std::ptr::null_mut(),
-    };
-    let ok = unsafe {
-        CryptUnprotectData(
-            &input,
-            std::ptr::null_mut(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-            &mut output,
-        )
-    };
-    if ok == 0 {
-        return Err("CryptUnprotectData failed".into());
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(output.data, output.cb as usize).to_vec() };
-    unsafe { LocalFree(output.data as *mut std::ffi::c_void) };
-    Ok(bytes)
-}
-
-#[cfg(not(windows))]
-fn unprotect(_data: &[u8]) -> Result<Vec<u8>, String> {
-    Err("DPAPI cookies are only available on Windows".into())
-}
-
 /// Restrict the temporary cookies file to the current user (icacls /inheritance:r /grant:r).
 #[cfg(windows)]
 fn restrict_to_current_user(path: &Path) -> Result<(), String> {
@@ -539,26 +453,4 @@ fn restrict_to_current_user(path: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn restrict_to_current_user(_path: &Path) -> Result<(), String> {
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_matches_the_standard() {
-        // RFC 4648, section 10, and bytes that need `+` and `/`.
-        for (plain, text) in [
-            (&b""[..], ""),
-            (b"f", "Zg=="),
-            (b"fo", "Zm8="),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg=="),
-            (&[0xFB, 0xEF, 0xFF], "++//"),
-        ] {
-            assert_eq!(decode_b64(text).unwrap(), plain);
-        }
-        assert_eq!(decode_b64("Zm9v\r\nYmFy\n").unwrap(), b"foobar");
-        assert!(decode_b64("!").is_err());
-    }
 }

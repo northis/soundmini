@@ -15,6 +15,7 @@ use crate::widgets::{icon, Variant};
 use crate::win;
 use crate::{validate, widgets};
 use anyhow::Result;
+use soundmini_platform::version::is_newer;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1030,9 +1031,7 @@ impl App {
                     self.update_checked = true;
                     self.last_update_check = std::time::Instant::now();
                     match release {
-                        Some(release)
-                            if update::is_newer(&release.version, update::current_version()) =>
-                        {
+                        Some(release) if is_newer(&release.version, update::current_version()) => {
                             crate::log::write(&format!("update: {} is available", release.tag));
                             self.update_available = Some(release);
                         }
@@ -3822,8 +3821,8 @@ fn offer_existing(existing: &install::Install) {
     };
     let ours = update::current_version();
     let installed = install::installed_version(existing);
-    if !update::is_newer(ours, &installed) {
-        let message = if update::is_newer(&installed, ours) {
+    if !is_newer(ours, &installed) {
+        let message = if is_newer(&installed, ours) {
             format!("Установлена версия {installed}. Она новее версии установщика ({ours}). Запустить установленную версию?")
         } else {
             format!("Эта версия ({installed}) уже установлена. Запустить её?")

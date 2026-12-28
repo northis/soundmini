@@ -2,6 +2,7 @@
 //! the wake-up message the `--uri` callback sends to a running window.
 
 use anyhow::Result;
+use soundmini_platform::wide;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -403,10 +404,6 @@ pub fn is_second_instance_waiting() -> bool {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     true
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Bring the existing window to the front; returns false when it is gone.

@@ -3,6 +3,7 @@
 use crate::install::Mode;
 use crate::win;
 use anyhow::{bail, Result};
+use soundmini_platform::dpapi;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -95,7 +96,7 @@ pub fn write_env_file(path: &Path, map: &BTreeMap<String, String>) -> Result<()>
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    win::write_text_atomic(path, &text)?;
+    soundmini_platform::paths::write_text_atomic(path, &text)?;
     Ok(())
 }
 
@@ -104,8 +105,8 @@ pub fn protect_secret(value: &str, mode: &Mode) -> Result<String> {
     if value.starts_with("dpapi:") {
         return Ok(value.to_string());
     }
-    let encrypted = win::dpapi_protect(value.as_bytes(), matches!(mode, Mode::AllUsers))?;
-    Ok(format!("dpapi:{}", win::base64_encode(&encrypted)))
+    let secret = dpapi::protect_b64(value, matches!(mode, Mode::AllUsers))?;
+    Ok(format!("dpapi:{secret}"))
 }
 
 /// Decrypt a `dpapi:` secret; plain values pass through unchanged.
@@ -114,9 +115,7 @@ pub fn reveal_secret(value: &str) -> Result<String> {
     let Some(encoded) = value.strip_prefix("dpapi:") else {
         return Ok(value.to_string());
     };
-    let bytes = win::base64_decode(encoded)?;
-    let plain = win::dpapi_unprotect(&bytes)?;
-    Ok(String::from_utf8_lossy(&plain).to_string())
+    dpapi::unprotect_b64(encoded)
 }
 
 #[cfg(windows)]

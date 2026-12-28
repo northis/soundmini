@@ -10,6 +10,7 @@ name = "soundmini"
 path = "src/main.rs"
 
 [dependencies]
+soundmini-platform = { path = "../platform" }
 soundmini-core = { path = "../core" }
 soundmini-ytmusic = { path = "../ytmusic" }
 clap = { version = "4", features = ["derive", "color"] }

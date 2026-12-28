@@ -1,6 +1,9 @@
 //! Host-side update: replace the utility from GitHub Releases and recreate the service container.
 
 use anyhow::{bail, Result};
+use soundmini_platform::exe_swap::{new_next_to, remove_old_exe, swap_exe};
+use soundmini_platform::paths::write_text_atomic;
+use soundmini_platform::version::compare_tags;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -302,25 +305,6 @@ pub fn pending_update_new() -> Option<PathBuf> {
     }
 }
 
-/// `<dir>/<exe name>.new` next to *exe* (e.g. `soundmini.exe.new`).
-pub fn new_next_to(exe: &Path) -> PathBuf {
-    sibling(exe, "new")
-}
-
-/// `<dir>/<exe name>.old` — the previous exe kept until this process exits.
-pub fn old_next_to(exe: &Path) -> PathBuf {
-    sibling(exe, "old")
-}
-
-fn sibling(exe: &Path, ext: &str) -> PathBuf {
-    exe.with_file_name(format!(
-        "{}.{ext}",
-        exe.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "soundmini.exe".to_string())
-    ))
-}
-
 /// Copy the downloaded exe next to the running one as `<exe>.new`.
 fn self_replace(download: &Path) -> Result<()> {
     let current = std::env::current_exe()?;
@@ -336,46 +320,19 @@ fn self_replace(download: &Path) -> Result<()> {
 /// Returns true when the exe on disk was replaced.
 pub fn swap_in_new_exe() -> bool {
     match std::env::current_exe() {
-        Ok(current) => swap_exe(&current),
+        Ok(current) => swap_exe(&current).unwrap_or_else(|err| {
+            eprintln!("warning: cannot place the new soundmini.exe: {err}");
+            false
+        }),
         Err(_) => false,
     }
-}
-
-fn swap_exe(current: &Path) -> bool {
-    let new = new_next_to(current);
-    if !new.is_file() {
-        return false;
-    }
-    let old = old_next_to(current);
-    // A leftover .old from an older run would block the rename.
-    let _ = std::fs::remove_file(&old);
-    if std::fs::rename(current, &old).is_err() {
-        // Some antivirus holds the exe open; leave .new for the retry on the
-        // next start rather than losing the update.
-        return false;
-    }
-    if let Err(err) = std::fs::copy(&new, current) {
-        // Put the old exe back so the program still starts.
-        let _ = std::fs::rename(&old, current);
-        eprintln!("warning: cannot place the new soundmini.exe: {err}");
-        return false;
-    }
-    let _ = std::fs::remove_file(&new);
-    true
 }
 
 /// Remove `<exe>.old` left behind by a swap. Called on every start: the old
 /// process has exited by then and the file is no longer locked.
 pub fn cleanup_old_exe() {
     if let Ok(current) = std::env::current_exe() {
-        cleanup_old_next_to(&current);
-    }
-}
-
-fn cleanup_old_next_to(current: &Path) {
-    let old = old_next_to(current);
-    if old.is_file() {
-        let _ = std::fs::remove_file(old);
+        remove_old_exe(&current);
     }
 }
 
@@ -541,7 +498,7 @@ fn set_env_tag(env_file: &Path, tag: &str) -> Result<()> {
     }
     let mut out = lines.join("\n");
     out.push('\n');
-    crate::win::write_text_atomic(env_file, &out)?;
+    write_text_atomic(env_file, &out)?;
     Ok(())
 }
 
@@ -607,21 +564,6 @@ fn resolve_start_tag(
         Some(tag) if compare_tags(&tag, &from_binary) != std::cmp::Ordering::Less => tag,
         _ => from_binary,
     }
-}
-
-/// Compare two release tags as dot-separated numbers, ignoring a leading `v`.
-pub fn compare_tags(a: &str, b: &str) -> std::cmp::Ordering {
-    fn parts(tag: &str) -> Vec<u64> {
-        tag.trim_start_matches('v')
-            .split(['.', '-', '+'])
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
-    }
-    let (mut a, mut b) = (parts(a), parts(b));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a.cmp(&b)
 }
 
 pub fn run_update(
@@ -749,7 +691,7 @@ pub fn verify_install(quiet: bool) {
         }
         // The uninstall entry is what Windows shows in Apps & features and reads
         // for the Start Menu "Uninstall" item.
-        let registry_ok = crate::win::reg_get(
+        let registry_ok = soundmini_platform::registry::get(
             mode.root(),
             crate::install::UNINSTALL_KEY,
             "UninstallString",
@@ -1048,63 +990,6 @@ mod tests {
         assert!(!text.contains("v0.1.15"), "{text}");
         assert!(text.contains("YANDEX_TOKEN=secret"), "{text}");
         assert_eq!(text.matches("SOUNDMINI_TAG=").count(), 1, "{text}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tags_are_compared_as_numbers() {
-        use std::cmp::Ordering::{Equal, Greater, Less};
-        for (a, b, expected) in [
-            ("v0.1.10", "0.1.9", Greater),
-            ("0.1.0", "v0.1.1", Less),
-            ("0.2", "0.2.0", Equal),
-            ("1.0", "0.9.9", Greater),
-        ] {
-            assert_eq!(compare_tags(a, b), expected, "{a} {b}");
-        }
-    }
-
-    #[test]
-    fn swap_files_are_next_to_the_exe() {
-        let exe = Path::new(r"C:\Programs\Soundmini\soundmini.exe");
-        assert_eq!(
-            new_next_to(exe),
-            Path::new(r"C:\Programs\Soundmini\soundmini.exe.new")
-        );
-        assert_eq!(
-            old_next_to(exe),
-            Path::new(r"C:\Programs\Soundmini\soundmini.exe.old")
-        );
-    }
-
-    #[test]
-    fn swap_puts_the_new_exe_in_place_and_keeps_the_old_one() {
-        let dir = std::env::temp_dir().join(format!("soundmini-swap-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("soundmini.exe");
-        std::fs::write(&exe, "old").unwrap();
-        std::fs::write(new_next_to(&exe), "new").unwrap();
-        assert!(swap_exe(&exe));
-        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(old_next_to(&exe)).unwrap(), "old");
-        // .new is consumed; nothing left to swap on the next start.
-        assert!(!new_next_to(&exe).exists());
-        assert!(!swap_exe(&exe));
-        // The old exe goes on the next start, once the previous process exited.
-        cleanup_old_next_to(&exe);
-        assert!(!old_next_to(&exe).exists());
-        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn swap_keeps_the_old_exe_when_there_is_nothing_to_swap() {
-        let dir = std::env::temp_dir().join(format!("soundmini-swap-none-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("soundmini.exe");
-        std::fs::write(&exe, "old").unwrap();
-        assert!(!swap_exe(&exe));
-        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

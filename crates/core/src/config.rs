@@ -131,7 +131,7 @@ pub fn reveal(value: &str) -> Option<String> {
     let Some(encoded) = value.strip_prefix("dpapi:") else {
         return Some(value.to_string());
     };
-    match crate::dpapi::unprotect_b64(encoded) {
+    match soundmini_platform::dpapi::unprotect_b64(encoded) {
         Ok(plain) => Some(plain),
         Err(err) => {
             eprintln!("warning: cannot decrypt {encoded:.12}...: {err}");

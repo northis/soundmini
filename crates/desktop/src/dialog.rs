@@ -5,6 +5,7 @@
 use crate::paint::{Paint, Rect};
 use crate::theme::{self, Palette};
 use crate::widgets::{self, State};
+use soundmini_platform::wide;
 use std::cell::RefCell;
 use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -195,10 +196,6 @@ fn show(
     DIALOG.with(|slot| *slot.borrow_mut() = None);
     let answer = state.borrow().answer;
     answer.unwrap_or(Answer::Closed)
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn lparam_xy(lparam: LPARAM) -> (f32, f32) {

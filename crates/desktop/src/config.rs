@@ -82,7 +82,7 @@ impl Config {
 
     pub fn save(&self) -> Result<()> {
         let path = paths::config_file()?;
-        paths::write_text_atomic(&path, &serde_json::to_string_pretty(self)?)
+        soundmini_platform::paths::write_text_atomic(&path, &serde_json::to_string_pretty(self)?)
     }
 
     fn normalize(&mut self) {
@@ -108,7 +108,7 @@ impl Config {
     }
 
     pub fn set_token(&mut self, token: &str) -> Result<()> {
-        let protected = soundmini_core::dpapi::protect_b64(token, false)?;
+        let protected = soundmini_platform::dpapi::protect_b64(token, false)?;
         self.token = Some(format!("dpapi:{protected}"));
         Ok(())
     }
@@ -117,7 +117,7 @@ impl Config {
     pub fn plain_token(&self) -> Option<String> {
         let raw = self.token.as_deref()?;
         if let Some(rest) = raw.strip_prefix("dpapi:") {
-            soundmini_core::dpapi::unprotect_b64(rest).ok()
+            soundmini_platform::dpapi::unprotect_b64(rest).ok()
         } else {
             Some(raw.to_string())
         }
@@ -211,7 +211,11 @@ mod tests {
         config.theme = "purple".into();
         config.cache_limit_mb = 0;
         let path = std::env::temp_dir().join(format!("smp-config-{}.json", std::process::id()));
-        crate::paths::write_text_atomic(&path, &serde_json::to_string(&config).unwrap()).unwrap();
+        soundmini_platform::paths::write_text_atomic(
+            &path,
+            &serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
         let loaded = Config::load(&path).unwrap();
         assert_eq!(loaded.theme, "system");
         assert_eq!(loaded.cache_limit_mb, 2048);

@@ -151,7 +151,7 @@ fn base64url_decode(text: &str) -> Option<Vec<u8>> {
             other => other,
         })
         .collect();
-    soundmini_core::dpapi::decode_b64(&swapped).ok()
+    soundmini_platform::base64::decode(&swapped).ok()
 }
 
 /// `now` is unix seconds; None when the token carries no expiry.
@@ -164,7 +164,7 @@ mod tests {
     use super::*;
 
     fn jwt(payload: &str) -> String {
-        let b64 = soundmini_core::dpapi::encode_b64(payload.as_bytes());
+        let b64 = soundmini_platform::base64::encode(payload.as_bytes());
         let b64 = b64
             .replace('+', "-")
             .replace('/', "_")

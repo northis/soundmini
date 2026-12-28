@@ -3,7 +3,6 @@ pub mod config;
 pub mod covers;
 pub mod db;
 pub mod domain;
-pub mod dpapi;
 pub mod library;
 pub mod library_ops;
 pub mod matching;

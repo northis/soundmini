@@ -355,7 +355,7 @@ fn offer_existing(dir: &std::path::Path, mode: &install::Mode) -> Result<()> {
         style::accent("Soundmini"),
         dir.display()
     );
-    match update::compare_tags(VERSION, &installed) {
+    match soundmini_platform::version::compare_tags(VERSION, &installed) {
         Ordering::Equal => return offer_run(&exe),
         Ordering::Less => {
             println!("It is newer than this installer ({VERSION}).");
@@ -410,9 +410,10 @@ async fn main() -> Result<()> {
         #[cfg(windows)]
         if win::console_is_own() || std::env::var_os("SOUNDMINI_INTERACTIVE").is_some() {
             if let Some((dir, mode, _)) = install::find_install() {
-                let dir = install::canonical_install_dir(&dir);
+                use soundmini_platform::paths::canonical_path;
+                let dir = canonical_path(&dir);
                 let current = install::exe_path()?;
-                if current.parent().map(install::canonical_install_dir) != Some(dir.clone()) {
+                if current.parent().map(canonical_path) != Some(dir.clone()) {
                     if let Err(err) = offer_existing(&dir, &mode) {
                         eprintln!("{} {err}", style::err("error:"));
                     }

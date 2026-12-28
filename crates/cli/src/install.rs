@@ -3,6 +3,9 @@
 use crate::win;
 use anyhow::{bail, Result};
 use serde_json::Value;
+use soundmini_platform::paths::{canonical_path, write_text_atomic};
+use soundmini_platform::registry::{self, Root};
+use soundmini_platform::shell::{self, Shortcut};
 use std::path::{Path, PathBuf};
 
 pub const MARKER_NAME: &str = ".soundmini-install.json";
@@ -30,17 +33,17 @@ impl Mode {
             Mode::AllUsers => "allusers",
         }
     }
-    pub fn root(&self) -> *mut std::ffi::c_void {
+    pub fn root(&self) -> Root {
         match self {
-            Mode::User => win::HKCU,
-            Mode::AllUsers => win::HKLM,
+            Mode::User => Root::CurrentUser,
+            Mode::AllUsers => Root::LocalMachine,
         }
     }
     pub fn config_dir(&self) -> Result<PathBuf> {
         match self {
             Mode::User => Ok(user_appdata()?.join("Soundmini")),
-            Mode::AllUsers => Ok(win::reg_get(
-                win::HKLM,
+            Mode::AllUsers => Ok(registry::get(
+                Root::LocalMachine,
                 "SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
                 "ProgramData",
             )
@@ -53,8 +56,8 @@ impl Mode {
         match self {
             Mode::User => Ok(user_localappdata()?.join("Programs").join("Soundmini")),
             Mode::AllUsers => {
-                let pf = win::reg_get(
-                    win::HKLM,
+                let pf = registry::get(
+                    Root::LocalMachine,
                     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
                     "ProgramFilesDir",
                 )
@@ -69,8 +72,8 @@ impl Mode {
                 .join("Microsoft\\Windows\\Start Menu\\Programs")
                 .join("Soundmini")),
             Mode::AllUsers => {
-                let pd = win::reg_get(
-                    win::HKLM,
+                let pd = registry::get(
+                    Root::LocalMachine,
                     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
                     "ProgramData",
                 )
@@ -115,8 +118,11 @@ pub fn find_install() -> Option<(PathBuf, Mode, Value)> {
             }
         }
     }
-    for (root, mode) in [(win::HKCU, Mode::User), (win::HKLM, Mode::AllUsers)] {
-        if let Some(dir) = win::reg_get(root, REG_KEY, "InstallDir") {
+    for (root, mode) in [
+        (Root::CurrentUser, Mode::User),
+        (Root::LocalMachine, Mode::AllUsers),
+    ] {
+        if let Some(dir) = registry::get(root, REG_KEY, "InstallDir") {
             let dir = PathBuf::from(dir);
             // The registry row alone identifies the install: the marker may have
             // been deleted by hand or by a cleanup tool, and `doctor`/`update`
@@ -142,7 +148,7 @@ pub fn marker_write(dir: &Path, mode: &Mode, version: &str, env_file: &Path) -> 
         "version": version,
         "env_file": env_file.to_string_lossy(),
     });
-    win::write_text_atomic(
+    write_text_atomic(
         &dir.join(MARKER_NAME),
         &serde_json::to_string_pretty(&value)?,
     )?;
@@ -150,53 +156,53 @@ pub fn marker_write(dir: &Path, mode: &Mode, version: &str, env_file: &Path) -> 
 }
 
 pub fn write_install_registry(mode: &Mode, dir: &Path, version: &str, exe: &Path) -> Result<()> {
-    win::reg_set(
+    registry::set(
         mode.root(),
         REG_KEY,
         "InstallDir",
         &dir.to_string_lossy(),
         false,
     )?;
-    win::reg_set(mode.root(), REG_KEY, "Version", version, false)?;
-    win::reg_set(
+    registry::set(mode.root(), REG_KEY, "Version", version, false)?;
+    registry::set(
         mode.root(),
         UNINSTALL_KEY,
         "DisplayName",
         "Soundmini",
         false,
     )?;
-    win::reg_set(mode.root(), UNINSTALL_KEY, "DisplayVersion", version, false)?;
-    win::reg_set(mode.root(), UNINSTALL_KEY, "Publisher", "northis", false)?;
-    win::reg_set(
+    registry::set(mode.root(), UNINSTALL_KEY, "DisplayVersion", version, false)?;
+    registry::set(mode.root(), UNINSTALL_KEY, "Publisher", "northis", false)?;
+    registry::set(
         mode.root(),
         UNINSTALL_KEY,
         "InstallLocation",
         &dir.to_string_lossy(),
         false,
     )?;
-    win::reg_set(
+    registry::set(
         mode.root(),
         UNINSTALL_KEY,
         "DisplayIcon",
         &format!("{},0", exe.to_string_lossy()),
         false,
     )?;
-    win::reg_set(
+    registry::set(
         mode.root(),
         UNINSTALL_KEY,
         "UninstallString",
         &format!("\"{}\" uninstall", exe.to_string_lossy()),
         false,
     )?;
-    win::reg_set(
+    registry::set(
         mode.root(),
         UNINSTALL_KEY,
         "QuietUninstallString",
         &format!("\"{}\" uninstall --quiet --yes", exe.to_string_lossy()),
         false,
     )?;
-    win::reg_set(mode.root(), UNINSTALL_KEY, "NoModify", "1", false)?;
-    win::reg_set(mode.root(), UNINSTALL_KEY, "NoRepair", "1", false)?;
+    registry::set(mode.root(), UNINSTALL_KEY, "NoModify", "1", false)?;
+    registry::set(mode.root(), UNINSTALL_KEY, "NoRepair", "1", false)?;
     Ok(())
 }
 
@@ -208,27 +214,27 @@ pub fn below_size(exe: &Path) -> u64 {
 pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) -> Result<()> {
     let group = mode.start_menu_dir()?;
     std::fs::create_dir_all(&group)?;
-    win::create_shortcut(
+    shell::create_shortcut(
         &group.join("Soundmini.lnk"),
-        exe,
-        "",
-        dir,
-        "Soundmini",
-        exe,
-        0,
+        &Shortcut {
+            target: exe,
+            args: "",
+            working_dir: dir,
+            description: "Soundmini",
+        },
     )?;
-    win::create_shortcut(
+    shell::create_shortcut(
         &group.join("Uninstall Soundmini.lnk"),
-        exe,
-        &format!("uninstall --env-file \"{}\"", env_file.to_string_lossy()),
-        dir,
-        "Remove Soundmini",
-        exe,
-        0,
+        &Shortcut {
+            target: exe,
+            args: &format!("uninstall --env-file \"{}\"", env_file.to_string_lossy()),
+            working_dir: dir,
+            description: "Remove Soundmini",
+        },
     )?;
     // The Start Menu keeps a cached list: without this the shortcuts stay
     // invisible until Explorer is restarted.
-    win::notify_shell(group.parent().unwrap_or(&group));
+    shell::notify_shell(group.parent().unwrap_or(&group));
     write_uninstall_verb(mode, dir, exe, env_file)?;
     Ok(())
 }
@@ -249,32 +255,26 @@ fn write_uninstall_verb(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
         env_file.to_string_lossy()
     );
     // HKCR is the merged view; a user install writes HKCU\Software\Classes (no admin).
-    let root = match mode {
-        Mode::User => win::HKCU,
-        Mode::AllUsers => win::HKLM,
-    };
+    let root = mode.root();
     let base = format!("Software\\{subkey}");
-    win::reg_set(root, &base, "", label, false)?;
-    win::reg_set(
+    registry::set(root, &base, "", label, false)?;
+    registry::set(
         root,
         &base,
         "Icon",
         &format!("{},0", exe.to_string_lossy()),
         false,
     )?;
-    win::reg_set(root, &base, "MultiSelectModel", "Single", false)?;
-    win::reg_set(root, &format!("{base}\\command"), "", &command, false)?;
+    registry::set(root, &base, "MultiSelectModel", "Single", false)?;
+    registry::set(root, &format!("{base}\\command"), "", &command, false)?;
     // The shell caches verb lists; notify that associations changed.
-    win::notify_shell(dir);
+    shell::notify_shell(dir);
     Ok(())
 }
 
 fn remove_uninstall_verb(mode: &Mode) {
-    let root = match mode {
-        Mode::User => win::HKCU,
-        Mode::AllUsers => win::HKLM,
-    };
-    win::reg_delete_tree(
+    let root = mode.root();
+    registry::delete_tree(
         root,
         "Software\\Classes\\SystemFileAssociations\\.lnk\\shell\\SoundminiUninstall",
     );
@@ -285,7 +285,7 @@ pub fn remove_shortcuts(mode: &Mode) -> Result<()> {
     let parent = group.parent().map(PathBuf::from);
     let _ = std::fs::remove_dir_all(&group);
     if let Some(parent) = parent {
-        win::notify_shell(&parent);
+        shell::notify_shell(&parent);
     }
     Ok(())
 }
@@ -361,7 +361,7 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
         Some(d) => d,
         None => mode.default_dir()?,
     };
-    let dir = canonical_install_dir(&dir);
+    let dir = canonical_path(&dir);
     let current = exe_path()?;
     let env_or_ok = options.env_file.clone();
     let source_env =
@@ -451,8 +451,8 @@ pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool
     let exe = dir.join("soundmini.exe");
     let env = dir.join(".env");
     let _ = win::path_remove(use_all, &dir.to_string_lossy());
-    win::reg_delete_tree(mode.root(), REG_KEY);
-    win::reg_delete_tree(mode.root(), UNINSTALL_KEY);
+    registry::delete_tree(mode.root(), REG_KEY);
+    registry::delete_tree(mode.root(), UNINSTALL_KEY);
     remove_uninstall_verb(&mode);
     let _ = remove_shortcuts(&mode);
     let _ = std::fs::remove_file(dir.join(MARKER_NAME));
@@ -503,13 +503,6 @@ fn ask_yes(prompt: &str) -> Result<bool> {
     ))
 }
 
-/// Canonicalize without the `\\?\` prefix: that extended-length form is valid for
-/// the file APIs but breaks the command line the shell runs for uninstall.
-pub fn canonical_install_dir(dir: &Path) -> PathBuf {
-    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    win::plain_path(&canonical)
-}
-
 /// Default config path when nothing is installed: next to the exe.
 pub fn default_env_file() -> PathBuf {
     exe_path()
@@ -532,7 +525,7 @@ mod tests {
         // command line it builds from the registry.
         let dir = std::env::temp_dir().join(format!("soundmini-dir-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cleaned = canonical_install_dir(&dir);
+        let cleaned = canonical_path(&dir);
         assert!(
             !cleaned.to_string_lossy().starts_with(r"\\?\"),
             "{cleaned:?}"

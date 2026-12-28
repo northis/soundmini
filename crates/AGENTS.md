@@ -28,14 +28,18 @@ the external guides:
 ## Dependencies Between Crates
 
 ```text
-server  -> core -> ytmusic
-desktop -> core
-cli     -> core, ytmusic
+server  -> core
+cli     -> core, ytmusic, platform
+core    -> ytmusic, platform
+ytmusic -> platform
+desktop -> platform
 ```
 
 - `core` MUST NOT depend on `server`, `cli` or `desktop`.
-- Put Windows code that two or more crates need in `crates/platform`. Create the
-  crate with the first extraction. It MUST NOT depend on other workspace crates.
+- Put Windows code that two or more crates need in `crates/platform`. It MUST NOT
+  depend on other workspace crates.
+- Each program ships as one executable file. Workspace crates are linked into it:
+  do not build a `cdylib` or ship a `.dll` next to the `.exe`.
 - Declare a dependency in the root `Cargo.toml` when two or more crates use it.
 
 ## Logic and I/O
@@ -82,9 +86,6 @@ line when it is fixed.
 
 - Oversized files: first `desktop/src/ui.rs`, `server/src/main.rs`,
   `cli/src/main.rs` and `cli/src/update.rs`.
-- Base64 decoding and DPAPI decryption: copies in `cli`, `core` and `ytmusic`.
-- Registry, shortcuts, UTF-16 conversion, `.exe` replacement and release checks:
-  copies in `cli` and `desktop`.
-- `plain_path` in `cli` and `desktop`, `strip_verbatim` in `core`: copies that
-  break UNC paths.
+- The GitHub release request: copies in `cli` and `desktop`.
+- Manual `extern "system"` blocks in `cli/src/win.rs`.
 - `unsafe` blocks without `// SAFETY:` comments.

@@ -12,6 +12,7 @@ Before you change code, you MUST also read the rules for that code:
 
 ```text
 crates/
+  platform/   # Shared code: registry, shortcuts, DPAPI, paths, exe swap, versions
   core/       # Library logic: config, SQLite index, sync, covers, tags, backups
   server/     # Axum web server: JSON API, audio streaming, PWA files
   cli/        # Host utility `soundmini`: setup, sync, install, update

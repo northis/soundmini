@@ -2,6 +2,7 @@
 
 use crate::config::Config;
 use anyhow::{bail, Result};
+use soundmini_platform::paths::plain_path;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -21,21 +22,10 @@ pub struct WebSettings {
 /// A folder that does not exist yet gets the real path of its parent.
 pub(crate) fn resolve(path: &Path) -> PathBuf {
     match (path.canonicalize(), path.parent(), path.file_name()) {
-        (Ok(resolved), _, _) => strip_verbatim(&resolved),
+        (Ok(resolved), _, _) => plain_path(&resolved),
         (Err(_), Some(parent), Some(name)) => resolve(parent).join(name),
         _ => path.to_path_buf(),
     }
-}
-
-fn strip_verbatim(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix("\\\\?\\") {
-        return match rest.strip_prefix("UNC\\") {
-            Some(share) => PathBuf::from(format!("\\\\{share}")),
-            None => PathBuf::from(rest),
-        };
-    }
-    path.to_path_buf()
 }
 
 impl WebSettings {
@@ -138,18 +128,5 @@ impl WebSettings {
             return Err(format!("Playlist escapes MUSIC_DIR: {folder_name:?}"));
         }
         Ok(path)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_verbatim_prefix_is_removed_from_local_and_network_paths() {
-        let strip = |path: &str| strip_verbatim(Path::new(path));
-        assert_eq!(strip(r"\\?\E:\music"), Path::new(r"E:\music"));
-        assert_eq!(strip(r"\\?\UNC\nas\music"), Path::new(r"\\nas\music"));
-        assert_eq!(strip(r"\\nas\music"), Path::new(r"\\nas\music"));
     }
 }

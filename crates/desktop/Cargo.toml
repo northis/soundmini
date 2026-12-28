@@ -13,7 +13,7 @@ path = "src/main.rs"
 # The client is Windows-only: on other targets the crate builds as a no-op so
 # `cargo test --workspace` keeps working on Linux CI.
 [target.'cfg(windows)'.dependencies]
-soundmini-core = { path = "../core" }
+soundmini-platform = { path = "../platform" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,7 +31,7 @@ rodio = { version = "0.21", default-features = false, features = [
 ] }
 
 [target.'cfg(windows)'.dependencies.windows]
-version = "0.58"
+workspace = true
 features = [
   "Foundation_Numerics",
   "Win32_Foundation",

@@ -1,7 +1,7 @@
 //! Product paths and names. The names differ from "Soundmini" so nothing
 //! collides with the host utility `Soundmini`.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::path::PathBuf;
 
 pub const PRODUCT: &str = "Soundmini Player";
@@ -83,50 +83,6 @@ pub fn exe_path() -> Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
 
-/// `<dir>/<exe name>.new` next to *exe* — the downloaded update waiting to be swapped in.
-pub fn new_next_to(exe: &std::path::Path) -> PathBuf {
-    sibling(exe, "new")
-}
-
-/// `<dir>/<exe name>.old` — the replaced exe, removed on the next start.
-pub fn old_next_to(exe: &std::path::Path) -> PathBuf {
-    sibling(exe, "old")
-}
-
-fn sibling(exe: &std::path::Path, ext: &str) -> PathBuf {
-    exe.with_file_name(format!(
-        "{}.{ext}",
-        exe.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| EXE_NAME.to_string())
-    ))
-}
-
-/// Canonicalize without the `\\?\` prefix: the shell rejects that form in the
-/// command line it builds from the uninstall registry entry.
-pub fn plain_path(path: &std::path::Path) -> PathBuf {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let text = canonical.to_string_lossy();
-    if let Some(rest) = text.strip_prefix("\\\\?\\") {
-        return match rest.strip_prefix("UNC\\") {
-            Some(share) => PathBuf::from(format!("\\\\{share}")),
-            None => PathBuf::from(rest),
-        };
-    }
-    canonical
-}
-
-/// Write a file in one step so a crash never leaves a half-written config.
-pub fn write_text_atomic(path: &std::path::Path, text: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("renaming to {}", path.display()))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,15 +95,6 @@ mod tests {
         assert_eq!(
             add("D:\\soundminiplayer\\"),
             PathBuf::from("D:\\soundminiplayer")
-        );
-    }
-
-    #[test]
-    fn a_network_path_keeps_its_leading_backslashes() {
-        let path = std::path::Path::new(r"\\?\UNC\localhost\soundmini-none\a");
-        assert_eq!(
-            plain_path(path),
-            std::path::Path::new(r"\\localhost\soundmini-none\a")
         );
     }
 }

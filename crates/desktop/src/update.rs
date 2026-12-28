@@ -5,7 +5,7 @@
 
 use crate::paths;
 use anyhow::{anyhow, Result};
-use std::path::Path;
+use soundmini_platform::exe_swap::{new_next_to, remove_old_exe, swap_exe};
 use std::time::Duration;
 
 /// The repository this binary was built from (a fork updates from itself).
@@ -49,21 +49,6 @@ pub fn release_url() -> String {
 /// GitHub page of the commit this build was made from.
 pub fn commit_url() -> String {
     format!("https://github.com/{BUILT_REPO}/commit/{}", commit())
-}
-
-/// Numeric comparison of dot-separated versions, ignoring a leading `v`.
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    fn parts(tag: &str) -> Vec<u64> {
-        tag.trim_start_matches('v')
-            .split(['.', '-', '+'])
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
-    }
-    let (mut a, mut b) = (parts(candidate), parts(current));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a > b
 }
 
 /// Query GitHub Releases for the newest version of our repository.
@@ -113,7 +98,7 @@ fn player_asset(assets: &[serde_json::Value]) -> Option<&serde_json::Value> {
 /// Download the release asset into `<exe>.new`, replacing any older leftover.
 pub fn download_into_place(release: &Release) -> Result<()> {
     let current = paths::exe_path()?;
-    let new = paths::new_next_to(&current);
+    let new = new_next_to(&current);
     let _ = std::fs::remove_file(&new);
     let client = reqwest::blocking::Client::builder()
         .user_agent("soundmini-player")
@@ -138,38 +123,15 @@ pub fn download_into_place(release: &Release) -> Result<()> {
 /// Returns true when the exe on disk was replaced.
 pub fn swap_in_new_exe() -> bool {
     match paths::exe_path() {
-        Ok(current) => swap_exe(&current),
+        Ok(current) => swap_exe(&current).unwrap_or(false),
         Err(_) => false,
     }
-}
-
-pub fn swap_exe(current: &Path) -> bool {
-    let new = paths::new_next_to(current);
-    if !new.is_file() {
-        return false;
-    }
-    let old = paths::old_next_to(current);
-    let _ = std::fs::remove_file(&old);
-    if std::fs::rename(current, &old).is_err() {
-        // Antivirus may hold the exe; leave .new for the retry on the next start.
-        return false;
-    }
-    if std::fs::copy(&new, current).is_err() {
-        // Put the old exe back so the program still starts.
-        let _ = std::fs::rename(&old, current);
-        return false;
-    }
-    let _ = std::fs::remove_file(&new);
-    true
 }
 
 /// Remove `<exe>.old` left by a swap. Called on every start.
 pub fn cleanup_old_exe() {
     if let Ok(current) = paths::exe_path() {
-        let old = paths::old_next_to(&current);
-        if old.is_file() {
-            let _ = std::fs::remove_file(old);
-        }
+        remove_old_exe(&current);
     }
 }
 
@@ -195,16 +157,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_ordering_handles_tags_and_padding() {
-        assert!(is_newer("v0.1.2", "0.1.1"));
-        assert!(!is_newer("v0.1.1", "0.1.1"));
-        assert!(!is_newer("0.1.0", "0.1.1"));
-        assert!(is_newer("0.2", "0.1.9"));
-        assert!(is_newer("0.1.10", "0.1.9"));
-        assert!(!is_newer("0.2.0", "0.2"));
-    }
-
-    #[test]
     fn the_update_takes_the_player_asset_only() {
         let host =
             serde_json::json!({"name": "soundmini-host-installer-x86_64-pc-windows-msvc.exe"});
@@ -218,26 +170,5 @@ mod tests {
             workflow.contains(&format!("artifact: {artifact}\n"))
                 || workflow.contains(&format!("artifact: {artifact}\r\n"))
         );
-    }
-
-    #[test]
-    fn swap_puts_the_new_exe_in_place_and_keeps_the_old_one() {
-        let dir = std::env::temp_dir().join(format!("smp-swap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("soundmini-player.exe");
-        std::fs::write(&exe, "old").unwrap();
-        std::fs::write(paths::new_next_to(&exe), "new").unwrap();
-        assert!(swap_exe(&exe));
-        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
-        assert_eq!(
-            std::fs::read_to_string(paths::old_next_to(&exe)).unwrap(),
-            "old"
-        );
-        assert!(!paths::new_next_to(&exe).exists());
-        assert!(!swap_exe(&exe));
-        let _ = std::fs::remove_file(paths::old_next_to(&exe));
-        assert!(!paths::old_next_to(&exe).exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
