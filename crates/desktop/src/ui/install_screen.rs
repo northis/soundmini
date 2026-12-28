@@ -13,8 +13,60 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 
+/// What the user entered on the install screen, and the progress.
+pub(super) struct InstallForm {
+    pub(super) dir: String,
+    pub(super) cursor: widgets::TextCursor,
+    path_check: validate::PathCheck,
+    desktop_shortcut: bool,
+    running: bool,
+    error: Option<String>,
+    /// The Browse button was pressed: the folder picker runs from the
+    /// message loop, not from inside the window procedure (a modal shell
+    /// dialog shown from a WndProc re-enters the window code on the stack).
+    browse_requested: bool,
+}
+
+impl InstallForm {
+    pub(super) fn new() -> InstallForm {
+        let dir = default_install_dir_text();
+        InstallForm {
+            path_check: validate::validate(&dir),
+            dir,
+            cursor: widgets::TextCursor::new(),
+            desktop_shortcut: true,
+            running: false,
+            error: None,
+            browse_requested: false,
+        }
+    }
+
+    pub(super) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// The folder changed: check it again.
+    pub(super) fn dir_changed(&mut self) {
+        self.error = None;
+        self.path_check = validate::validate(&self.dir);
+    }
+
+    pub(super) fn toggle_desktop_shortcut(&mut self) {
+        self.desktop_shortcut = !self.desktop_shortcut;
+    }
+
+    pub(super) fn request_browse(&mut self) {
+        self.browse_requested = true;
+    }
+
+    pub(super) fn fail(&mut self, error: String) {
+        self.running = false;
+        self.error = Some(error);
+    }
+}
+
 /// The default install folder as text for the field.
-pub(super) fn default_install_dir_text() -> String {
+fn default_install_dir_text() -> String {
     paths::default_install_dir()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default()
@@ -23,43 +75,37 @@ pub(super) fn default_install_dir_text() -> String {
 impl App {
     /// Take the pending Browse request (cleared when read).
     pub(super) fn take_pending_browse(&mut self) -> Option<(HWND, String)> {
-        if !self.pending_browse {
+        if !self.install.browse_requested {
             return None;
         }
-        self.pending_browse = false;
-        Some((self.hwnd, self.install_dir.clone()))
+        self.install.browse_requested = false;
+        Some((self.hwnd, self.install.dir.clone()))
     }
 
     /// Sync the folder dialog result back into the field.
     pub(super) fn browse_for_folder(&mut self, picked: windows::core::Result<Option<PathBuf>>) {
         match picked {
             Ok(Some(dir)) => {
-                self.install_dir = paths::install_dir_in(dir).to_string_lossy().to_string();
-                self.install_cursor.clamp_to(&self.install_dir);
-                self.install_path_check = validate::validate(&self.install_dir);
-                self.install_error = None;
+                self.install.dir = paths::install_dir_in(dir).to_string_lossy().to_string();
+                self.install.cursor.clamp_to(&self.install.dir);
+                self.install.dir_changed();
             }
             Ok(None) => {}
             Err(err) => {
-                self.install_error = Some(format!("Не удалось открыть диалог: {err}"));
+                self.install.error = Some(format!("Не удалось открыть диалог: {err}"));
             }
         }
     }
 
-    /// Re-run the validation after the field text changed.
-    pub(super) fn revalidate_install_path(&mut self) {
-        self.install_path_check = validate::validate(&self.install_dir);
-    }
-
     pub(super) fn do_install(&mut self) {
         // The validated path has its `%VAR%` parts expanded, the field text does not.
-        let validate::PathCheck::Ok(dir) = self.install_path_check.clone() else {
+        let validate::PathCheck::Ok(dir) = self.install.path_check.clone() else {
             return;
         };
-        self.installing = true;
+        self.install.running = true;
         self.focus = None;
-        self.install_error = None;
-        let desktop = self.desktop_shortcut;
+        self.install.error = None;
+        let desktop = self.install.desktop_shortcut;
         let hwnd = self.hwnd.0 as isize;
         // Off the UI thread, so the window shows the progress at once.
         std::thread::spawn(move || {
@@ -129,7 +175,7 @@ impl App {
             field_rect.b,
         );
         let path_error = matches!(
-            self.install_path_check,
+            self.install.path_check,
             validate::PathCheck::Invalid(_)
                 | validate::PathCheck::NeedsElevation(_)
                 | validate::PathCheck::NotAFolder
@@ -148,15 +194,16 @@ impl App {
             browse_rect,
             "Обзор…",
             (Variant::Default, 13.0),
-            !self.installing,
+            !self.install.running,
             p,
         );
 
         // Inline validation message under the field, wrapped over two lines.
         let error_text = self
-            .install_error
+            .install
+            .error
             .clone()
-            .or_else(|| self.install_path_check.message());
+            .or_else(|| self.install.path_check.message());
         if let Some(message) = error_text {
             self.paint.text_wrap(
                 &message,
@@ -169,12 +216,12 @@ impl App {
 
         // Desktop shortcut checkbox.
         let checkbox_rect = Rect::new(card.l + 24.0, card.t + 212.0, card.r - 24.0, card.t + 240.0);
-        let toggle_state = self.control_state("desktop_toggle", !self.installing);
+        let toggle_state = self.control_state("desktop_toggle", !self.install.running);
         widgets::checkbox(
             &self.paint,
             &p,
             checkbox_rect,
-            self.desktop_shortcut,
+            self.install.desktop_shortcut,
             toggle_state,
         );
         self.paint.text(
@@ -194,7 +241,7 @@ impl App {
             },
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        if !self.installing {
+        if !self.install.running {
             self.layout.buttons.insert("desktop_toggle", checkbox_rect);
         }
         self.paint.text_wrap(
@@ -206,12 +253,12 @@ impl App {
         );
 
         // Install button: disabled while installing or while the path is bad.
-        let can_install = !self.installing && self.install_path_check.is_ok();
+        let can_install = !self.install.running && self.install.path_check.is_ok();
         let ok_labels = ["Установить", "Установка…"];
         let ok_w = widgets::button_width(&self.paint, &ok_labels, 14.0, 170.0);
         let ok_r = card.r - 24.0;
         let ok_rect = Rect::new(ok_r - ok_w, card.b - 60.0, ok_r, card.b - 20.0);
-        let ok_label = ok_labels[usize::from(self.installing)];
+        let ok_label = ok_labels[usize::from(self.install.running)];
         self.draw_button(
             "dialog_ok",
             ok_rect,

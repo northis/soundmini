@@ -5,8 +5,9 @@ use super::catalog::Catalog;
 use super::existing_install::offer_existing;
 use super::field::show_field_menu;
 use super::frame::brand_icon;
-use super::install_screen::default_install_dir_text;
+use super::install_screen::InstallForm;
 use super::layout::{is_field, is_link, Layout};
+use super::login::LoginForm;
 use super::player::Player;
 use super::pointer::Pointer;
 use super::popup_menu::{popup_menu, MenuItem};
@@ -17,7 +18,7 @@ use crate::api::Api;
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
-use crate::{install, theme, update, validate, widgets, win};
+use crate::{install, theme, update, win};
 use anyhow::Result;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -101,23 +102,13 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         config: config.clone(),
         api,
         screen,
-        install_dir: default_install_dir_text(),
-        install_cursor: widgets::TextCursor::new(),
-        install_path_check: validate::validate(&default_install_dir_text()),
-        desktop_shortcut: true,
-        installing: false,
-        install_error: None,
+        install: InstallForm::new(),
         pointer: Pointer::new(),
         focus: None,
         focus_visible: false,
         caret_blink: None,
-        pending_browse: false,
-        domain_input: config.domain.clone(),
-        domain_cursor: widgets::TextCursor::new(),
-        login_pending: false,
-        connecting: false,
+        login: LoginForm::default(),
         logged_in_email: None,
-        login_error: None,
         catalog: Catalog::new(config.last_playlist.unwrap_or(0)),
         scroll: 0.0,
         player,
@@ -209,7 +200,7 @@ pub extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
             // Closing now would leave a half-copied program.
-            if app.borrow().installing {
+            if app.borrow().install.is_running() {
                 return LRESULT(0);
             }
             app.borrow_mut().on_close();
@@ -343,7 +334,7 @@ pub(super) fn lparam_xy(lparam: LPARAM) -> (f32, f32) {
 fn run_deferred(app: &RefCell<App>, hwnd: HWND, action: Option<DeferredAction>) {
     match action {
         None => {}
-        Some(DeferredAction::BrowseFolder) => app.borrow_mut().pending_browse = true,
+        Some(DeferredAction::BrowseFolder) => app.borrow_mut().install.request_browse(),
         Some(DeferredAction::ThemeMenu) => {
             let (x, y) = app.borrow().menu_origin("theme_menu");
             let current = app.borrow().config.theme.clone();

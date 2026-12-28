@@ -6,18 +6,40 @@ use crate::config::Config;
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::Variant;
-use crate::{auth, config, win};
+use crate::{auth, config, widgets, win};
 use anyhow::Result;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_TEXT_ALIGNMENT_LEADING,
 };
 
+/// What the user entered on the login screen, and the progress.
+#[derive(Default)]
+pub(super) struct LoginForm {
+    pub(super) domain: String,
+    pub(super) cursor: widgets::TextCursor,
+    /// The browser is open, its token is not here yet.
+    waiting: bool,
+    /// The first request to the server is on its way.
+    connecting: bool,
+    pub(super) error: Option<String>,
+}
+
+impl LoginForm {
+    /// Start again with the caret after the *domain*.
+    fn reset(&mut self, domain: &str) {
+        self.waiting = false;
+        self.error = None;
+        self.domain = domain.to_string();
+        self.cursor.move_end(&self.domain, false);
+    }
+}
+
 impl App {
     /// After install or a successful login: ask the server what it has.
     pub(super) fn after_install_or_login(&mut self) {
-        self.login_pending = false;
-        self.login_error = None;
+        self.login.waiting = false;
+        self.login.error = None;
         if self.config.domain.trim().is_empty() {
             self.show_login();
             return;
@@ -28,7 +50,7 @@ impl App {
             if let Some(claims) = auth::decode_claims(&token) {
                 if auth::is_expired(&claims, chrono::Utc::now().timestamp()) {
                     self.show_login();
-                    self.login_error = Some("Сессия истекла. Войдите снова.".to_string());
+                    self.login.error = Some("Сессия истекла. Войдите снова.".to_string());
                     return;
                 }
                 self.logged_in_email = claims.email;
@@ -45,10 +67,7 @@ impl App {
         self.screen = Screen::Login;
         self.settings_open = false;
         self.playlist_menu = None;
-        self.login_pending = false;
-        self.login_error = None;
-        self.domain_input = self.config.domain.clone();
-        self.domain_cursor.move_end(&self.domain_input, false);
+        self.login.reset(&self.config.domain);
         self.focus = Some("domain_field");
         self.caret_blink = Some(std::time::Instant::now());
     }
@@ -60,13 +79,13 @@ impl App {
         self.api.apply(&self.config);
         self.logged_in_email = None;
         self.show_login();
-        self.login_error = Some("Сессия истекла. Войдите снова.".to_string());
+        self.login.error = Some("Сессия истекла. Войдите снова.".to_string());
     }
 
     pub(super) fn do_login(&mut self) {
-        let domain = config::server_address(&self.domain_input);
+        let domain = config::server_address(&self.login.domain);
         if domain.is_empty() {
-            self.login_error = Some("Укажите адрес сервера".to_string());
+            self.login.error = Some("Укажите адрес сервера".to_string());
             return;
         }
         self.config.domain = domain.clone();
@@ -74,8 +93,8 @@ impl App {
         self.config.clear_token();
         let _ = self.config.save();
         self.api.apply(&self.config);
-        self.login_error = None;
-        self.connecting = true;
+        self.login.error = None;
+        self.login.connecting = true;
         let api = self.api.clone();
         let hwnd: isize = self.hwnd.0 as isize;
         std::thread::spawn(move || {
@@ -86,7 +105,7 @@ impl App {
 
     /// A server in a trusted network has no login; else the browser opens it.
     pub(super) fn server_answered(&mut self, domain: &str, open: Result<bool>) {
-        self.connecting = false;
+        self.login.connecting = false;
         if self.screen != Screen::Login || domain != self.config.domain {
             return;
         }
@@ -94,15 +113,15 @@ impl App {
             Ok(true) => self.after_install_or_login(),
             // The token must not travel without HTTPS.
             Ok(false) if self.config.base_url().starts_with("http://") => {
-                self.login_error = Some("По этому адресу нет сервера Soundmini.".to_string());
+                self.login.error = Some("По этому адресу нет сервера Soundmini.".to_string());
             }
             Ok(false) => self.login_in_browser(),
-            Err(err) => self.login_error = Some(format!("Нет связи с сервером. {err}")),
+            Err(err) => self.login.error = Some(format!("Нет связи с сервером. {err}")),
         }
     }
 
     fn login_in_browser(&mut self) {
-        let waiting = std::mem::replace(&mut self.login_pending, true);
+        let waiting = std::mem::replace(&mut self.login.waiting, true);
 
         // The browser returns the token through `soundmini://callback`, handled
         // by `--uri`.
@@ -117,8 +136,8 @@ impl App {
     /// The browser called the app back, but without a token.
     pub(super) fn login_returned_nothing(&mut self) {
         if self.screen == Screen::Login {
-            self.login_pending = false;
-            self.login_error = Some(
+            self.login.waiting = false;
+            self.login.error = Some(
                 "Браузер не передал данные входа. Возможно, сервер Soundmini нужно обновить."
                     .to_string(),
             );
@@ -200,7 +219,7 @@ impl App {
         );
         let field = Rect::new(card.l + 24.0, card.t + 120.0, card.r - 24.0, card.t + 158.0);
         self.draw_field("domain_field", field, "192.168.0.1:8765", false, p);
-        if let Some(err) = self.login_error.clone() {
+        if let Some(err) = self.login.error.clone() {
             self.paint.text_wrap(
                 &err,
                 Rect::new(card.l + 24.0, card.t + 166.0, card.r - 24.0, card.b - 66.0),
@@ -208,7 +227,7 @@ impl App {
                 DWRITE_FONT_WEIGHT_NORMAL,
                 p.danger,
             );
-        } else if self.login_pending {
+        } else if self.login.waiting {
             self.paint.text(
                 "Ожидаем вход в браузере…",
                 Rect::new(card.l + 24.0, card.t + 166.0, card.r - 24.0, card.t + 186.0),
@@ -221,9 +240,9 @@ impl App {
         let ok = Rect::new(card.l + 24.0, card.b - 60.0, card.r - 24.0, card.b - 20.0);
         // The browser window may be closed without a login, so the button stays
         // enabled while the app waits.
-        let label = if self.connecting {
+        let label = if self.login.connecting {
             "Подключение…"
-        } else if self.login_pending {
+        } else if self.login.waiting {
             "Открыть браузер ещё раз"
         } else {
             "Подключиться"
@@ -233,7 +252,7 @@ impl App {
             ok,
             label,
             (Variant::Accent, 14.0),
-            !self.connecting && !self.domain_input.trim().is_empty(),
+            !self.login.connecting && !self.login.domain.trim().is_empty(),
             p,
         );
     }

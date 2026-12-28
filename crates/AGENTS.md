@@ -86,7 +86,6 @@ line when it is fixed.
 
 - Oversized files: `cli/src/init.rs`, `desktop/src/widgets.rs` and
   `desktop/src/paint.rs`.
-- One `App` struct in `desktop/src/ui.rs` holds the state of all screens.
 - The GitHub release request: copies in `cli` and `desktop`.
 - Manual `extern "system"` blocks in `cli/src/win.rs`.
 - `unsafe` blocks without `// SAFETY:` comments.

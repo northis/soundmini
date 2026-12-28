@@ -20,7 +20,7 @@ impl App {
             // Install and login screens.
             "dialog_ok" => self.do_install(),
             "browse" => return Some(DeferredAction::BrowseFolder),
-            "desktop_toggle" => self.desktop_shortcut = !self.desktop_shortcut,
+            "desktop_toggle" => self.install.toggle_desktop_shortcut(),
             "login_submit" => self.do_login(),
             // Top bar.
             "playlist" => self.open_playlist_menu(),

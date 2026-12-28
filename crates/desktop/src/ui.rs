@@ -35,9 +35,10 @@ use crate::api::{Api, ServerVersion};
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
-use crate::{validate, widgets};
 use catalog::Catalog;
+use install_screen::InstallForm;
 use layout::Layout;
+use login::LoginForm;
 use player::Player;
 use playlist_menu::PlaylistMenu;
 use pointer::Pointer;
@@ -59,45 +60,23 @@ pub struct App {
     config: Config,
     api: Arc<Api>,
     screen: Screen,
-
-    // install screen
-    install_dir: String,
-    install_cursor: widgets::TextCursor,
-    install_path_check: validate::PathCheck,
-    desktop_shortcut: bool,
-    installing: bool,
-    install_error: Option<String>,
-
+    install: InstallForm,
+    login: LoginForm,
+    /// Who is logged in, when the token says it.
+    logged_in_email: Option<String>,
+    catalog: Catalog,
+    player: Player,
     pointer: Pointer,
     /// The control that takes the keyboard. The ring is drawn only after
     /// keyboard use, a mouse click moves the focus without it.
     focus: Option<&'static str>,
     focus_visible: bool,
     caret_blink: Option<std::time::Instant>,
-    /// The Browse button was pressed: the folder picker runs from the
-    /// message loop, not from inside the window procedure (a modal shell
-    /// dialog shown from a WndProc re-enters the window code on the stack).
-    pending_browse: bool,
-
-    // login screen
-    domain_input: String,
-    domain_cursor: widgets::TextCursor,
-    login_pending: bool,
-    /// The first request to the server is on its way.
-    connecting: bool,
-    logged_in_email: Option<String>,
-    login_error: Option<String>,
-
-    // library
-    catalog: Catalog,
+    /// Scroll position of the track list.
     scroll: f32,
-
-    player: Player,
     sync: Option<Sync>,
     /// The cover of the current track is shown over the list.
     preview_open: bool,
-
-    // ui bits
     settings_open: bool,
     playlist_menu: Option<PlaylistMenu>,
     updater: Updater,

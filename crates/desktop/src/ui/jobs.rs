@@ -152,8 +152,7 @@ impl App {
                     unsafe { PostQuitMessage(0) };
                 }
                 Job::Installed(Err(err)) => {
-                    self.installing = false;
-                    self.install_error = Some(err.to_string());
+                    self.install.fail(err.to_string());
                 }
                 Job::TrackReady(path, start_s) => {
                     // Another track may be chosen, or pause pressed, meanwhile.

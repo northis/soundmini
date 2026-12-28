@@ -70,10 +70,10 @@ impl App {
     ) -> Option<(&mut String, &mut widgets::TextCursor, &Paint)> {
         match (self.screen, self.focus) {
             (Screen::Install, Some("install_dir")) => {
-                Some((&mut self.install_dir, &mut self.install_cursor, &self.paint))
+                Some((&mut self.install.dir, &mut self.install.cursor, &self.paint))
             }
             (Screen::Login, Some("domain_field")) => {
-                Some((&mut self.domain_input, &mut self.domain_cursor, &self.paint))
+                Some((&mut self.login.domain, &mut self.login.cursor, &self.paint))
             }
             _ => None,
         }
@@ -82,10 +82,9 @@ impl App {
     /// The text of the focused field changed: refresh what depends on it.
     fn field_changed(&mut self) {
         if self.screen == Screen::Install {
-            self.install_error = None;
-            self.revalidate_install_path();
+            self.install.dir_changed();
         } else {
-            self.login_error = None;
+            self.login.error = None;
         }
     }
 
@@ -239,9 +238,9 @@ impl App {
             .caret_blink
             .is_none_or(|at| at.elapsed().as_millis() % 1060 < 620);
         let (text, cursor) = if id == "install_dir" {
-            (&self.install_dir, &mut self.install_cursor)
+            (&self.install.dir, &mut self.install.cursor)
         } else {
-            (&self.domain_input, &mut self.domain_cursor)
+            (&self.login.domain, &mut self.login.cursor)
         };
         self.layout.field_text = widgets::text_field(
             &self.paint,
@@ -258,7 +257,7 @@ impl App {
             },
             cursor,
         );
-        if !self.installing {
+        if !self.install.is_running() {
             self.layout.buttons.insert(id, rect);
         }
     }
