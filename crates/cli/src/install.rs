@@ -3,6 +3,7 @@
 use crate::win;
 use anyhow::{bail, Result};
 use serde_json::Value;
+use soundmini_platform::os_error::english;
 use soundmini_platform::paths::{canonical_path, write_text_atomic};
 use soundmini_platform::registry::{self, Root};
 use soundmini_platform::shell::{self, Shortcut};
@@ -319,7 +320,11 @@ pub fn ensure_config_dirs(env_file: &Path) -> Result<Vec<PathBuf>> {
                 // user gets a warning instead of a half-installed program.
                 match std::fs::create_dir_all(&expanded) {
                     Ok(()) => created.push(expanded),
-                    Err(err) => eprintln!("warning: cannot create {}: {err}", expanded.display()),
+                    Err(err) => eprintln!(
+                        "warning: cannot create {}: {}",
+                        expanded.display(),
+                        english(&err)
+                    ),
                 }
             }
         }
@@ -400,7 +405,8 @@ pub fn run_install(options: InstallOptions, version: &str) -> Result<()> {
                 mode.start_menu_dir()?.display()
             ),
             Err(err) => eprintln!(
-                "warning: cannot create Start Menu shortcuts: {err}. Run `soundmini install` again, or create them by hand for {}.",
+                "warning: cannot create Start Menu shortcuts: {}. Run `soundmini install` again, or create them by hand for {}.",
+                english(err.as_ref()),
                 target_exe.display()
             ),
         }

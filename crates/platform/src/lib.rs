@@ -5,6 +5,7 @@
 pub mod base64;
 pub mod dpapi;
 pub mod exe_swap;
+pub mod os_error;
 pub mod paths;
 pub mod registry;
 pub mod shell;

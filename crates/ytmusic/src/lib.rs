@@ -1,6 +1,7 @@
 //! YouTube Music: search and playlist download through yt-dlp.
 
 use serde_json::Value;
+use soundmini_platform::os_error::english;
 use soundmini_platform::{base64, dpapi};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,9 +46,9 @@ impl YtSearch {
         let plain =
             dpapi::unprotect(&bytes).map_err(|e| format!("cannot decrypt cookie bundle: {e}"))?;
         let dir = std::env::temp_dir().join("soundmini");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| english(&e))?;
         let path = dir.join(format!("cookies-{}.txt", std::process::id()));
-        std::fs::write(&path, plain).map_err(|e| e.to_string())?;
+        std::fs::write(&path, plain).map_err(|e| english(&e))?;
         let _ = restrict_to_current_user(&path);
         Ok(Some(BundleFile { path }))
     }
@@ -103,7 +104,7 @@ impl YtSearch {
         cmd.arg(target);
         let output = cmd
             .output()
-            .map_err(|e| format!("yt-dlp failed to start: {e}"))?;
+            .map_err(|e| format!("yt-dlp failed to start: {}", english(&e)))?;
         if !output.status.success() {
             return Err(format!(
                 "yt-dlp search failed: {}",
@@ -113,7 +114,7 @@ impl YtSearch {
                     .collect::<String>()
             ));
         }
-        let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| english(&e))?;
         let entries = value
             .get("entries")
             .and_then(|e| e.as_array())
@@ -159,7 +160,7 @@ impl YtSearch {
         stem: &str,
     ) -> Result<PathBuf, String> {
         let exe = which("yt-dlp").ok_or_else(|| "yt-dlp is not on PATH".to_string())?;
-        std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(out_dir).map_err(|e| english(&e))?;
         let template = out_dir.join(format!("{stem}.%(ext)s"));
         let mut cmd = Command::new(exe);
         cmd.args([
@@ -178,9 +179,9 @@ impl YtSearch {
         cmd.arg(video_id);
         let output = cmd
             .output()
-            .map_err(|e| format!("yt-dlp failed to start: {e}"))?;
+            .map_err(|e| format!("yt-dlp failed to start: {}", english(&e)))?;
         let found = std::fs::read_dir(out_dir)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| english(&e))?
             .flatten()
             .map(|e| e.path())
             .find(|p| {
@@ -215,7 +216,7 @@ impl YtSearch {
         cmd.arg(url);
         let output = cmd
             .output()
-            .map_err(|e| format!("yt-dlp failed to start: {e}"))?;
+            .map_err(|e| format!("yt-dlp failed to start: {}", english(&e)))?;
         if !output.status.success() {
             return Err(format!(
                 "yt-dlp playlist failed: {}",
@@ -225,7 +226,7 @@ impl YtSearch {
                     .collect::<String>()
             ));
         }
-        let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let value: Value = serde_json::from_slice(&output.stdout).map_err(|e| english(&e))?;
         Ok(value
             .get("entries")
             .and_then(|e| e.as_array())
@@ -242,7 +243,7 @@ impl YtSearch {
         let exe = which("yt-dlp").ok_or_else(|| "yt-dlp is not on PATH".to_string())?;
         let work = work_dir();
         let _ = std::fs::remove_dir_all(&work);
-        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&work).map_err(|e| english(&e))?;
         let format_spec = if format == "opus" {
             "bestaudio[ext=webm]/bestaudio"
         } else {
@@ -265,7 +266,7 @@ impl YtSearch {
         cmd.arg(url);
         let output = cmd
             .output()
-            .map_err(|e| format!("yt-dlp failed to start: {e}"))?;
+            .map_err(|e| format!("yt-dlp failed to start: {}", english(&e)))?;
         if !output.status.success() {
             let _ = std::fs::remove_dir_all(&work);
             return Err(format!(
@@ -382,11 +383,11 @@ pub fn download_playlist(
         };
         let target = target_for(&entry.info, index);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(|e| english(&e))?;
         }
         std::fs::rename(&audio, &target)
             .or_else(|_| std::fs::copy(&audio, &target).map(|_| ()))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| english(&e))?;
         entry.audio = Some(target.clone());
         let name = target
             .file_name()
@@ -429,7 +430,7 @@ impl Drop for BundleFile {
 #[cfg(windows)]
 fn restrict_to_current_user(path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    let user = std::env::var("USERNAME").map_err(|e| e.to_string())?;
+    let user = std::env::var("USERNAME").map_err(|e| english(&e))?;
     let status = std::process::Command::new("icacls")
         .args([
             path.to_string_lossy().as_ref(),
@@ -443,7 +444,7 @@ fn restrict_to_current_user(path: &Path) -> Result<(), String> {
         ])
         .creation_flags(0x0800_0000)
         .status()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| english(&e))?;
     if !status.success() {
         return Err("icacls failed".into());
     }

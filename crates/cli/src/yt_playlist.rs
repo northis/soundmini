@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 use soundmini_core::sync::TagSpec;
 use soundmini_core::ytmusic::{which, YtSearch};
+use soundmini_platform::os_error::english;
 use std::path::{Path, PathBuf};
 
 pub(crate) async fn download(url: String, format: String, out: PathBuf) -> Result<()> {
@@ -34,7 +35,11 @@ pub(crate) async fn download(url: String, format: String, out: PathBuf) -> Resul
             tokio::task::spawn_blocking(move || soundmini_core::tags::apply_sync_tags(&p, &spec))
                 .await?
         {
-            eprintln!("  tag warning for {}: {err}", path.display());
+            eprintln!(
+                "  tag warning for {}: {}",
+                path.display(),
+                english(err.as_ref())
+            );
         }
     }
     if result.failed > 0 {

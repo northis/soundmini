@@ -16,7 +16,8 @@ crates/
   core/       # Library logic: config, SQLite index, sync, covers, tags, backups
   server/     # Axum web server: JSON API, audio streaming, PWA files
   cli/        # Host utility `soundmini`: setup, sync, install, update
-  desktop/    # Windows player `soundmini-player`: Direct2D UI, rodio audio
+  desktop/    # Windows player `soundmini-player`: Direct2D UI, rodio audio;
+              # `locales/` has the interface texts, one JSON file per language
   ytmusic/    # YouTube Music search and download through yt-dlp
 android/      # Planned Android client: only the rules exist now
 static/       # PWA: plain JavaScript, CSS and HTML, no build step
@@ -52,6 +53,8 @@ cargo test --workspace
   not private structure.
 - Add a dependency only when the platform and the existing dependencies do not
   solve the task. State the reason and the effect on the binary size.
+- Write all log and console messages in English, also in localized programs. For
+  system errors use `soundmini_platform::os_error::english`.
 - Never log tokens or cookies, and never store them as plain text on a client.
 
 ## API Contract

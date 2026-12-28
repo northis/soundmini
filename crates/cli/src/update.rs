@@ -9,6 +9,7 @@ use crate::service::container::{container_running, read_config, restore_previous
 use crate::service::docker::{docker, find_docker};
 use anyhow::{bail, Result};
 use soundmini_platform::exe_swap::{new_next_to, remove_old_exe, swap_exe};
+use soundmini_platform::os_error::english;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn run_update(
@@ -195,7 +196,10 @@ pub(crate) fn pending_update_new() -> Option<PathBuf> {
 pub(crate) fn swap_in_new_exe() -> bool {
     match std::env::current_exe() {
         Ok(current) => swap_exe(&current).unwrap_or_else(|err| {
-            eprintln!("warning: cannot place the new soundmini.exe: {err}");
+            eprintln!(
+                "warning: cannot place the new soundmini.exe: {}",
+                english(&err)
+            );
             false
         }),
         Err(_) => false,

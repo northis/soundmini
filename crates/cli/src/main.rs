@@ -27,6 +27,7 @@ use crate::commands::run;
 use crate::console::interactive_ok;
 use anyhow::Result;
 use clap::Parser;
+use soundmini_platform::os_error::english;
 
 /// The built version. CI sets SOUNDMINI_VERSION from the release tag, so the
 /// binary reports the tag version even when Cargo.toml still holds the dev one.
@@ -91,7 +92,7 @@ async fn main() -> Result<()> {
     match result {
         Ok(()) => Ok(()),
         Err(err) => {
-            eprintln!("{} {err}", style::err("error:"));
+            eprintln!("{} {}", style::err("error:"), english(err.as_ref()));
             std::process::exit(1);
         }
     }

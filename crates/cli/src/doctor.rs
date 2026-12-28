@@ -65,7 +65,10 @@ pub(crate) fn verify_install(quiet: bool) {
             }
             Err(err) => {
                 if !quiet {
-                    eprintln!("warning: cannot recreate Start Menu shortcuts: {err}");
+                    eprintln!(
+                        "warning: cannot recreate Start Menu shortcuts: {}",
+                        soundmini_platform::os_error::english(err.as_ref())
+                    );
                 }
             }
         }

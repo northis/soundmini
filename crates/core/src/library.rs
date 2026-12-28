@@ -5,6 +5,7 @@ use crate::metadata::{
     etag_for_stat, is_supported_audio, natural_key, read_library_metadata, track_number,
 };
 use crate::settings::{resolve, WebSettings};
+use soundmini_platform::os_error::english;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -92,7 +93,7 @@ impl LibraryScanner {
         let started = Instant::now();
         self.settings
             .ensure()
-            .map_err(|e| LibraryError(e.to_string()))?;
+            .map_err(|e| LibraryError(english(e.as_ref())))?;
         let (path, name) = self.playlist_target(folder_name)?;
         let mut report = ScanReport {
             playlists: 1,
@@ -276,7 +277,7 @@ impl LibraryScanner {
                         .unwrap_or(0);
                     files.push((p, meta.len() as i64, mtime_ns));
                 }
-                Err(err) => report.warnings.push(format!("{name}: {err}")),
+                Err(err) => report.warnings.push(format!("{name}: {}", english(&err))),
             }
         }
         files.sort_by(|a, b| {

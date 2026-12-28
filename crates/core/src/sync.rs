@@ -5,6 +5,7 @@ use crate::domain::{MatchStatus, TrackQuery};
 use crate::matching::rank_candidates;
 use crate::yandex::{parse_playlist_url, DownloadInfo, Track, YandexClient};
 use anyhow::{anyhow, Result};
+use soundmini_platform::os_error::english;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -159,7 +160,7 @@ async fn download_yandex(
         Ok(response) if response.status().is_success() => match response.bytes().await {
             Ok(bytes) if !bytes.is_empty() => {
                 if let Err(err) = tokio::fs::write(&temporary, &bytes).await {
-                    eprintln!("  write failed: {err}");
+                    eprintln!("  write failed: {}", english(&err));
                     let _ = tokio::fs::remove_file(&temporary).await;
                     return None;
                 }
@@ -512,7 +513,11 @@ pub async fn run_sync(
                 next_id += 1;
             }
             Err(err) => {
-                eprintln!("  failed to install track {}: {err}", track.id);
+                eprintln!(
+                    "  failed to install track {}: {}",
+                    track.id,
+                    english(err.as_ref())
+                );
                 let _ = std::fs::remove_file(&tmp);
                 failed += 1;
             }

@@ -10,6 +10,8 @@ use crate::{init, release, VERSION};
 #[cfg(windows)]
 use crate::{install, style, win};
 use anyhow::Result;
+#[cfg(windows)]
+use soundmini_platform::os_error::english;
 
 pub(crate) async fn show() -> Result<()> {
     #[cfg(windows)]
@@ -20,7 +22,7 @@ pub(crate) async fn show() -> Result<()> {
             let current = install::exe_path()?;
             if current.parent().map(canonical_path) != Some(dir.clone()) {
                 if let Err(err) = offer_existing(&dir, &mode) {
-                    eprintln!("{} {err}", style::err("error:"));
+                    eprintln!("{} {}", style::err("error:"), english(err.as_ref()));
                 }
                 finish_interactive();
                 return Ok(());
@@ -57,7 +59,7 @@ pub(crate) async fn show() -> Result<()> {
                     yes: false,
                 };
                 if let Err(err) = init::run_init(&env_file, options) {
-                    eprintln!("{} {err}", style::err("init failed:"));
+                    eprintln!("{} {}", style::err("init failed:"), english(err.as_ref()));
                 } else {
                     println!("Settings saved. Run `soundmini status` or start a command.");
                 }
@@ -94,7 +96,7 @@ pub(crate) async fn show() -> Result<()> {
                     eprintln!("install finished but the installation was not found");
                 }
             }
-            Err(err) => eprintln!("install failed: {err}"),
+            Err(err) => eprintln!("install failed: {}", english(err.as_ref())),
         }
     }
     finish_interactive();
@@ -108,7 +110,7 @@ fn offer_run(installed: &std::path::Path) -> Result<()> {
         match std::process::Command::new(installed).status() {
             Ok(s) if s.success() => {}
             Ok(s) => eprintln!("installed soundmini exited with {s}"),
-            Err(err) => eprintln!("cannot start {}: {err}", installed.display()),
+            Err(err) => eprintln!("cannot start {}: {}", installed.display(), english(&err)),
         }
     }
     Ok(())

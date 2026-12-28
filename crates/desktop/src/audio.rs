@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use rodio::Source;
+use soundmini_platform::os_error::english;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -274,8 +275,9 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
             Ok(decoder) => decoder,
             Err(err) => {
                 crate::log::write(&format!(
-                    "playback failed: cannot decode {}: {err}",
-                    path.display()
+                    "playback failed: cannot decode {}: {}",
+                    path.display(),
+                    english(err.as_ref())
                 ));
                 return None;
             }
