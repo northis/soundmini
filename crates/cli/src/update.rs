@@ -1052,6 +1052,19 @@ mod tests {
     }
 
     #[test]
+    fn tags_are_compared_as_numbers() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        for (a, b, expected) in [
+            ("v0.1.10", "0.1.9", Greater),
+            ("0.1.0", "v0.1.1", Less),
+            ("0.2", "0.2.0", Equal),
+            ("1.0", "0.9.9", Greater),
+        ] {
+            assert_eq!(compare_tags(a, b), expected, "{a} {b}");
+        }
+    }
+
+    #[test]
     fn swap_files_are_next_to_the_exe() {
         let exe = Path::new(r"C:\Programs\Soundmini\soundmini.exe");
         assert_eq!(

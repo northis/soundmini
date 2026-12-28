@@ -108,7 +108,10 @@ pub fn plain_path(path: &std::path::Path) -> PathBuf {
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let text = canonical.to_string_lossy();
     if let Some(rest) = text.strip_prefix("\\\\?\\") {
-        return PathBuf::from(rest.strip_prefix("UNC\\").unwrap_or(rest));
+        return match rest.strip_prefix("UNC\\") {
+            Some(share) => PathBuf::from(format!("\\\\{share}")),
+            None => PathBuf::from(rest),
+        };
     }
     canonical
 }
@@ -136,6 +139,15 @@ mod tests {
         assert_eq!(
             add("D:\\soundminiplayer\\"),
             PathBuf::from("D:\\soundminiplayer")
+        );
+    }
+
+    #[test]
+    fn a_network_path_keeps_its_leading_backslashes() {
+        let path = std::path::Path::new(r"\\?\UNC\localhost\soundmini-none\a");
+        assert_eq!(
+            plain_path(path),
+            std::path::Path::new(r"\\localhost\soundmini-none\a")
         );
     }
 }

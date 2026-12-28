@@ -184,3 +184,36 @@ pub fn protect_b64(plain: &str, machine: bool) -> anyhow::Result<String> {
     let bytes = protect(plain.as_bytes(), machine)?;
     Ok(encode_b64(&bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        // RFC 4648, section 10, and bytes that need `+` and `/`.
+        for (plain, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xFB, 0xEF, 0xFF], "++//"),
+        ] {
+            assert_eq!(encode_b64(plain), text);
+            assert_eq!(decode_b64(text).unwrap(), plain);
+        }
+        assert_eq!(decode_b64("Zm9v\r\nYmFy\n").unwrap(), b"foobar");
+        assert!(decode_b64("!").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_protected_secret_is_read_back() {
+        for machine in [false, true] {
+            let secret = protect_b64("пароль", machine).unwrap();
+            assert_eq!(unprotect_b64(&secret).unwrap(), "пароль");
+        }
+        assert!(unprotect_b64("Zm9v").is_err());
+    }
+}

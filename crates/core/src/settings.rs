@@ -30,8 +30,10 @@ pub(crate) fn resolve(path: &Path) -> PathBuf {
 fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix("\\\\?\\") {
-        let rest = rest.strip_prefix("UNC\\").unwrap_or(rest);
-        return PathBuf::from(rest);
+        return match rest.strip_prefix("UNC\\") {
+            Some(share) => PathBuf::from(format!("\\\\{share}")),
+            None => PathBuf::from(rest),
+        };
     }
     path.to_path_buf()
 }
@@ -136,5 +138,18 @@ impl WebSettings {
             return Err(format!("Playlist escapes MUSIC_DIR: {folder_name:?}"));
         }
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_verbatim_prefix_is_removed_from_local_and_network_paths() {
+        let strip = |path: &str| strip_verbatim(Path::new(path));
+        assert_eq!(strip(r"\\?\E:\music"), Path::new(r"E:\music"));
+        assert_eq!(strip(r"\\?\UNC\nas\music"), Path::new(r"\\nas\music"));
+        assert_eq!(strip(r"\\nas\music"), Path::new(r"\\nas\music"));
     }
 }

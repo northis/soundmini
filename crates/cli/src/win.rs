@@ -573,7 +573,10 @@ pub fn read_plain_line() -> Result<String> {
 pub fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
-        Some(rest) => std::path::PathBuf::from(rest),
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => std::path::PathBuf::from(format!(r"\\{share}")),
+            None => std::path::PathBuf::from(rest),
+        },
         None => path.to_path_buf(),
     }
 }
@@ -723,5 +726,43 @@ mod tests {
         );
         let clean = std::path::Path::new(r"C:\Programs\Soundmini");
         assert_eq!(plain_path(clean), clean);
+        // A network folder keeps the two leading backslashes.
+        assert_eq!(
+            plain_path(std::path::Path::new(r"\\?\UNC\nas\music\a.mp3")),
+            std::path::Path::new(r"\\nas\music\a.mp3")
+        );
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        // RFC 4648, section 10, and bytes that need `+` and `/`.
+        for (plain, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xFB, 0xEF, 0xFF], "++//"),
+        ] {
+            assert_eq!(base64_encode(plain), text);
+            assert_eq!(base64_decode(text).unwrap(), plain);
+        }
+        assert_eq!(base64_decode("Zm9v\r\nYmFy\n").unwrap(), b"foobar");
+        assert!(base64_decode("!").is_err());
+    }
+
+    #[test]
+    fn a_shortcut_holds_its_target_and_arguments() {
+        let dir = std::env::temp_dir().join(format!("soundmini-lnk-{}", std::process::id()));
+        let exe = std::env::current_exe().unwrap();
+        let lnk = dir.join("group").join("Test.lnk");
+        create_shortcut(&lnk, &exe, "uninstall --yes", &dir, "About", &exe, 0).unwrap();
+        let bytes = std::fs::read(&lnk).unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy();
+        for text in [&*name, "uninstall --yes", "About"] {
+            let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert!(bytes.windows(text.len()).any(|w| w == text));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

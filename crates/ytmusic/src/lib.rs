@@ -540,3 +540,25 @@ fn restrict_to_current_user(path: &Path) -> Result<(), String> {
 fn restrict_to_current_user(_path: &Path) -> Result<(), String> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        // RFC 4648, section 10, and bytes that need `+` and `/`.
+        for (plain, text) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (&[0xFB, 0xEF, 0xFF], "++//"),
+        ] {
+            assert_eq!(decode_b64(text).unwrap(), plain);
+        }
+        assert_eq!(decode_b64("Zm9v\r\nYmFy\n").unwrap(), b"foobar");
+        assert!(decode_b64("!").is_err());
+    }
+}
