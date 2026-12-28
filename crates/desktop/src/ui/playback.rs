@@ -30,33 +30,20 @@ impl App {
         self.current().map_or(0.0, |track| {
             track
                 .duration_s
-                .unwrap_or_else(|| self.audio.shared.duration_s())
+                .unwrap_or_else(|| self.player.file_duration())
         })
-    }
-
-    /// Has the audio worker got the current track? Not after a restart: the
-    /// track is remembered, but nothing is loaded yet.
-    fn audio_loaded(&self) -> bool {
-        let started = &self.audio.shared.started;
-        started.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Play position in seconds, or the remembered one before the first play.
     pub(super) fn position(&self) -> f64 {
-        if self.audio_loaded() {
-            return self.audio.shared.position_s();
-        }
-        let saved = self.config.playback(self.playlist_id);
-        saved
-            .filter(|saved| Some(saved.track_id) == self.current_track)
-            .map_or(0.0, |saved| saved.position_s)
+        self.player.position(self.config.playback(self.playlist_id))
     }
 
     pub(super) fn seek_to(&mut self, at: f64) {
         let Some(track) = self.current() else { return };
         let at = at.clamp(0.0, self.duration());
-        if self.audio_loaded() {
-            self.audio.seek(self.cache_path_for(&track), at);
+        if self.player.is_loaded() {
+            self.player.seek(self.cache_path_for(&track), at);
         } else {
             self.play_track(track.id, at);
         }
@@ -65,11 +52,10 @@ impl App {
     /// The track played to its end: go on as repeat and shuffle say.
     pub(super) fn track_finished(&mut self) {
         let last = self.sorted.last().map(|&i| self.tracks[i].id);
-        match self.current_track {
+        match self.player.track() {
             Some(id) if self.config.repeat == "one" => self.play_track(id, 0.0),
             Some(id) if self.config.repeat == "off" && !self.config.shuffle && last == Some(id) => {
-                self.playing = false;
-                self.audio.stop();
+                self.player.stop();
                 self.config.remember_playback(self.playlist_id, id, 0.0);
             }
             _ => self.next_track(1),
@@ -80,11 +66,12 @@ impl App {
         let volume = ratio.clamp(0.0, 1.0);
         self.config.volume = volume;
         self.config.muted = volume <= 0.001;
-        self.audio.set_volume(volume);
+        self.player.set_volume(volume);
     }
 
     pub(super) fn current(&self) -> Option<Track> {
-        self.current_track
+        self.player
+            .track()
             .and_then(|id| self.tracks.iter().find(|t| t.id == id).cloned())
     }
 
@@ -96,13 +83,11 @@ impl App {
         let Some(track) = self.tracks.iter().find(|t| t.id == track_id).cloned() else {
             return;
         };
-        self.current_track = Some(track_id);
         self.selected = Some(track_id);
-        self.playing = true;
         crate::log::write(&format!("track {track_id}: play ({})", track.format));
         let cached = self.cache_path_for(&track);
         if cached.is_file() {
-            self.audio.play(cached, start_s);
+            self.player.play(track_id, Some(cached), start_s);
             self.config
                 .remember_playback(self.playlist_id, track_id, start_s);
             let _ = self.config.save();
@@ -110,15 +95,14 @@ impl App {
         }
         // Not cached yet: download into the cache, then the worker reports
         // TrackReady and playback starts from there.
-        self.audio.stop();
+        self.player.play(track_id, None, start_s);
         self.cache_and_play(track, start_s);
     }
 
     fn cache_and_play(&mut self, track: Track, start_s: f64) {
-        if self.cache_busy == Some(track.id) {
+        if !self.player.begin_download(track.id) {
             return;
         }
-        self.cache_busy = Some(track.id);
         self.toast("Загрузка трека…".to_string());
         let api = self.api.clone();
         let config = self.config.clone();
@@ -141,17 +125,11 @@ impl App {
     }
 
     pub(super) fn toggle_play(&mut self) {
-        if self.playing {
-            self.playing = false;
-            self.audio.pause();
-        } else {
-            self.playing = true;
-            if let Some(id) = self.current_track {
-                if self.audio_loaded() {
-                    self.audio.resume();
-                } else {
-                    self.play_track(id, self.position());
-                }
+        if self.player.is_playing() {
+            self.player.pause();
+        } else if !self.player.resume() {
+            if let Some(id) = self.player.track() {
+                self.play_track(id, self.position());
             } else if let Some(&first) = self.sorted.first() {
                 let id = self.tracks[first].id;
                 self.play_track(id, 0.0);
@@ -165,7 +143,8 @@ impl App {
             return;
         }
         let current_index = self
-            .current_track
+            .player
+            .track()
             .and_then(|id| self.sorted.iter().position(|&i| self.tracks[i].id == id));
         // The clock is random enough for shuffle.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -177,7 +156,7 @@ impl App {
     }
 
     pub(super) fn persist_playback(&mut self) {
-        if let Some(track_id) = self.current_track {
+        if let Some(track_id) = self.player.track() {
             let position = self.position();
             self.config
                 .remember_playback(self.playlist_id, track_id, position);

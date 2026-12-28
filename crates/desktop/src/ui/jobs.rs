@@ -51,8 +51,7 @@ impl App {
     pub(super) fn on_timer(&mut self) {
         self.drain_jobs();
         self.poll_auth_callback();
-        let finished = &self.audio.shared.finished;
-        if self.playing && finished.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        if self.player.take_finished() {
             self.track_finished();
         }
         // Keep drawing alive while the player bar updates.
@@ -167,7 +166,7 @@ impl App {
                     self.toast(format!("Не удалось скачать обновление: {message}"));
                 }
                 Job::CacheDone(track, result) => {
-                    self.cache_busy = None;
+                    self.player.end_download();
                     if let Err(err) = result {
                         crate::log::write(&format!("track {}: download failed: {err}", track.id));
                         self.toast(format!("Не удалось сохранить трек: {err}"));
@@ -186,8 +185,8 @@ impl App {
                 Job::TrackReady(path, start_s) => {
                     // Another track may be chosen, or pause pressed, meanwhile.
                     let wanted = self.current().map(|track| self.cache_path_for(&track));
-                    if self.playing && wanted.as_ref() == Some(&path) {
-                        self.audio.play(path, start_s);
+                    if self.player.is_playing() && wanted.as_ref() == Some(&path) {
+                        self.player.play_file(path, start_s);
                     }
                 }
             }

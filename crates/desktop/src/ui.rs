@@ -15,6 +15,7 @@ mod library;
 mod login;
 mod mouse;
 mod playback;
+mod player;
 mod player_bar;
 mod playlist_menu;
 mod popup_menu;
@@ -29,12 +30,12 @@ pub use existing_install::run_uninstall;
 pub use window::{run, wnd_proc};
 
 use crate::api::{Api, Playlist, ServerVersion, Track};
-use crate::audio::AudioEngine;
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
 use crate::{update, validate, widgets};
 use layout::Layout;
+use player::Player;
 use playlist_menu::PlaylistMenu;
 use self_update::UpdateState;
 use std::sync::Arc;
@@ -53,7 +54,6 @@ pub struct App {
     paint: Paint,
     config: Config,
     api: Arc<Api>,
-    audio: AudioEngine,
     screen: Screen,
 
     // install screen
@@ -108,13 +108,10 @@ pub struct App {
     loading: bool,
     error: Option<String>,
 
-    // player
-    playing: bool,
-    current_track: Option<i64>,
+    player: Player,
     volume_drag: bool,
     /// Position (0..1) under the held seek thumb, applied on release.
     seek_drag: Option<f32>,
-    cache_busy: Option<i64>,
     sync: Option<Sync>,
     /// The cover of the current track is shown over the list.
     preview_open: bool,

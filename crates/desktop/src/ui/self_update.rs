@@ -54,7 +54,7 @@ impl App {
         // before closing), the new exe starts and restores the position.
         self.persist_playback();
         let _ = self.config.save();
-        self.audio.stop();
+        self.player.stop();
         if update::swap_in_new_exe() {
             crate::log::write("update: installed, restarting");
             let _ = update::restart();

@@ -109,7 +109,7 @@ impl App {
     pub(super) fn restore_position(&mut self) {
         if let Some(saved) = self.config.playback(self.playlist_id).cloned() {
             if self.tracks.iter().any(|t| t.id == saved.track_id) {
-                self.current_track = Some(saved.track_id);
+                self.player.select(saved.track_id);
             }
         }
     }
@@ -125,9 +125,7 @@ impl App {
         let _ = self.config.save();
         self.tracks.clear();
         self.sorted.clear();
-        self.current_track = None;
-        self.playing = false;
-        self.audio.stop();
+        self.player.clear();
         self.scroll = 0.0;
         self.load_tracks();
     }

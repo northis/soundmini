@@ -251,7 +251,7 @@ impl App {
                 continue;
             }
             let row = Rect::new(0.0, top, self.layout.list.r, top + ROW_H);
-            let is_current = self.current_track == Some(track.id);
+            let is_current = self.player.track() == Some(track.id);
             let over = self.hover == Some(track.id);
             if self.pressed_row == Some(track.id) && over {
                 self.paint.fill_rect(row, p.border);

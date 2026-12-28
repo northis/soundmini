@@ -147,13 +147,11 @@ impl App {
         self.config.clear_token();
         self.config.remember_playback(
             self.playlist_id,
-            self.current_track.unwrap_or(0),
-            self.audio.shared.position_s(),
+            self.player.track().unwrap_or(0),
+            self.player.position(None),
         );
         let _ = self.config.save();
-        self.audio.stop();
-        self.playing = false;
-        self.current_track = None;
+        self.player.clear();
         self.logged_in_email = None;
         self.api.apply(&self.config);
         self.show_login();

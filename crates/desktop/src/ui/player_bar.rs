@@ -54,7 +54,7 @@ impl App {
                 Variant::Ghost
             }
         };
-        let play = if self.playing {
+        let play = if self.player.is_playing() {
             icon::PAUSE
         } else {
             icon::PLAY
@@ -113,7 +113,7 @@ impl App {
         } else {
             0.0
         };
-        let can_seek = self.current_track.is_some() && duration > 0.0;
+        let can_seek = self.player.track().is_some() && duration > 0.0;
         let state = self.control_state("seek", can_seek);
         widgets::slider(&self.paint, &p, seek, ratio, state);
         if can_seek {

@@ -169,7 +169,7 @@ impl App {
             "settings" => "Настройки",
             "settings_close" => "Закрыть (Esc)",
             "prev" => "Предыдущий трек",
-            "play" if self.playing => "Пауза (пробел)",
+            "play" if self.player.is_playing() => "Пауза (пробел)",
             "play" => "Воспроизвести (пробел)",
             "next" => "Следующий трек",
             "repeat" => match self.config.repeat.as_str() {

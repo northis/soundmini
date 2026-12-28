@@ -6,12 +6,12 @@ use super::field::show_field_menu;
 use super::frame::brand_icon;
 use super::install_screen::default_install_dir_text;
 use super::layout::{is_field, is_link, Layout};
+use super::player::Player;
 use super::popup_menu::{popup_menu, MenuItem};
 use super::self_update::UpdateState;
 use super::settings::THEMES;
 use super::{App, Screen};
 use crate::api::Api;
-use crate::audio::AudioEngine;
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
@@ -91,15 +91,13 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
     win::apply_titlebar_theme(hwnd, dark_now, caption, caption_text);
 
     let api = Arc::new(Api::new(&config));
-    let audio = AudioEngine::new();
-    audio.set_volume(if config.muted { 0.0 } else { config.volume });
+    let player = Player::new(if config.muted { 0.0 } else { config.volume });
 
     let app = App {
         hwnd,
         paint: Paint::new()?,
         config: config.clone(),
         api,
-        audio,
         screen,
         install_dir: default_install_dir_text(),
         install_cursor: widgets::TextCursor::new(),
@@ -133,11 +131,9 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         loaded: false,
         loading: false,
         error: None,
-        playing: false,
-        current_track: None,
+        player,
         volume_drag: false,
         seek_drag: None,
-        cache_busy: None,
         sync: None,
         preview_open: false,
         scroll_drag: None,

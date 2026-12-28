@@ -84,9 +84,9 @@ impl App {
             // Track list and player bar.
             "tracks" => {
                 if let Some(id) = self.selected {
-                    if self.current_track == Some(id) && self.playing {
+                    if self.player.track() == Some(id) && self.player.is_playing() {
                         self.preview_open = true;
-                    } else if self.current_track == Some(id) {
+                    } else if self.player.track() == Some(id) {
                         self.toggle_play();
                     } else {
                         self.play_track(id, 0.0);
@@ -115,7 +115,7 @@ impl App {
                 if !self.config.muted && self.config.volume <= 0.001 {
                     self.config.volume = 1.0;
                 }
-                self.audio.set_volume(if self.config.muted {
+                self.player.set_volume(if self.config.muted {
                     0.0
                 } else {
                     self.config.volume
@@ -160,8 +160,8 @@ impl App {
         // Remember where the user stopped before the window goes away.
         self.persist_playback();
         let _ = self.config.save();
-        if self.playing {
-            self.audio.stop();
+        if self.player.is_playing() {
+            self.player.stop();
         }
     }
 }
