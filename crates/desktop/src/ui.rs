@@ -1116,30 +1116,8 @@ impl App {
     }
 
     fn rebuild_sorted(&mut self) {
-        let mut order: Vec<usize> = (0..self.tracks.len()).collect();
         let asc = self.config.sort_dir != "desc";
-        let key = self.config.sort.as_str();
-        order.sort_by(|&a, &b| {
-            let ord = match key {
-                "title" => {
-                    let x = self.tracks[a].title.to_lowercase();
-                    let y = self.tracks[b].title.to_lowercase();
-                    x.cmp(&y)
-                }
-                "artist" => {
-                    let x = self.tracks[a].artist.to_lowercase();
-                    let y = self.tracks[b].artist.to_lowercase();
-                    x.cmp(&y)
-                }
-                _ => self.tracks[a].number.cmp(&self.tracks[b].number),
-            };
-            if asc {
-                ord
-            } else {
-                ord.reverse()
-            }
-        });
-        self.sorted = order;
+        self.sorted = track_order(&self.tracks, &self.config.sort, asc);
     }
 
     /// Restore the current track/position remembered for this playlist.
@@ -1755,18 +1733,12 @@ impl App {
         let current_index = self
             .current_track
             .and_then(|id| self.sorted.iter().position(|&i| self.tracks[i].id == id));
-        let len = self.sorted.len() as i32;
-        let next = match current_index {
-            Some(index) if self.config.shuffle && direction > 0 && len > 1 => {
-                // Any track but this one; the clock is random enough here.
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-                let ticks = now.map_or(0, |d| d.subsec_nanos() / 100) as i32;
-                (index as i32 + 1 + ticks % (len - 1)) % len
-            }
-            Some(index) => (index as i32 + direction + len) % len,
-            None => 0,
-        };
-        let id = self.tracks[self.sorted[next as usize]].id;
+        // The clock is random enough for shuffle.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let ticks = now.map_or(0, |d| d.subsec_nanos() / 100) as i32;
+        let shuffle = self.config.shuffle.then_some(ticks);
+        let next = next_index(current_index, self.sorted.len(), direction, shuffle);
+        let id = self.tracks[self.sorted[next]].id;
         self.play_track(id, 0.0);
     }
 
@@ -2073,12 +2045,7 @@ impl App {
     /// The scroll bar thumb, None when every row fits.
     fn scroll_thumb(&self, in_menu: bool) -> Option<Rect> {
         let (list, content_h, scroll) = self.scroll_view(in_menu);
-        if content_h <= list.h() {
-            return None;
-        }
-        let h = (list.h() * list.h() / content_h).max(32.0).min(list.h());
-        let t = list.t + scroll / (content_h - list.h()) * (list.h() - h);
-        Some(Rect::new(list.r - SCROLLBAR_W, t, list.r, t + h))
+        thumb_rect(list, content_h, scroll)
     }
 
     /// Scroll so that the thumb starts at *top*.
@@ -3791,6 +3758,49 @@ fn rect_str(key: &str) -> &'static str {
     }
 }
 
+/// Track indexes in the order of the list.
+fn track_order(tracks: &[Track], key: &str, asc: bool) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tracks.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&tracks[a], &tracks[b]);
+        let ord = match key {
+            "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            "artist" => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
+            _ => a.number.cmp(&b.number),
+        };
+        if asc {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+    order
+}
+
+/// Place in the list of the track to play after *current*. *shuffle* is a random
+/// number: with it the next track is any one but the current. *len* is not 0.
+fn next_index(current: Option<usize>, len: usize, direction: i32, shuffle: Option<i32>) -> usize {
+    let len = len as i32;
+    let next = match (current, shuffle) {
+        (Some(index), Some(random)) if direction > 0 && len > 1 => {
+            (index as i32 + 1 + random % (len - 1)) % len
+        }
+        (Some(index), _) => (index as i32 + direction + len) % len,
+        (None, _) => 0,
+    };
+    next as usize
+}
+
+/// The scroll bar thumb of the area *view*, None when the content fits.
+fn thumb_rect(view: Rect, content_h: f32, scroll: f32) -> Option<Rect> {
+    if content_h <= view.h() {
+        return None;
+    }
+    let h = (view.h() * view.h() / content_h).max(32.0).min(view.h());
+    let t = view.t + scroll / (content_h - view.h()) * (view.h() - h);
+    Some(Rect::new(view.r - SCROLLBAR_W, t, view.r, t + h))
+}
+
 fn format_time(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     format!("{}:{:02}", total / 60, total % 60)
@@ -3947,5 +3957,62 @@ mod tests {
         assert_eq!(controls.next(Some("list"), true), Some("button"));
         // The focused control became disabled: start over.
         assert_eq!(controls.next(Some("gone"), false), Some("list"));
+    }
+
+    // Catches: a case-sensitive sort, and a wrong order of equal keys.
+    #[test]
+    fn tracks_sort_by_the_chosen_column_and_keep_the_order_of_equal_ones() {
+        let track = |number, title: &str, artist: &str| Track {
+            number,
+            title: title.to_string(),
+            artist: artist.to_string(),
+            ..Default::default()
+        };
+        let tracks = [
+            track(3, "весна", "B"),
+            track(1, "Arc", "a"),
+            track(2, "Бор", "b"),
+        ];
+        assert_eq!(track_order(&tracks, "number", true), [1, 2, 0]);
+        assert_eq!(track_order(&tracks, "number", false), [0, 2, 1]);
+        assert_eq!(track_order(&tracks, "title", true), [1, 2, 0]);
+        assert_eq!(track_order(&tracks, "artist", true), [1, 0, 2]);
+        assert_eq!(track_order(&tracks, "artist", false), [0, 2, 1]);
+    }
+
+    #[test]
+    fn the_next_track_wraps_and_shuffle_never_repeats_the_current_one() {
+        assert_eq!(next_index(None, 3, -1, None), 0);
+        assert_eq!(next_index(Some(2), 3, 1, None), 0);
+        assert_eq!(next_index(Some(0), 3, -1, None), 2);
+        for random in 0..10 {
+            assert_ne!(next_index(Some(1), 3, 1, Some(random)), 1);
+            // Back goes back also in shuffle.
+            assert_eq!(next_index(Some(1), 3, -1, Some(random)), 0);
+            assert_eq!(next_index(Some(0), 1, 1, Some(random)), 0);
+        }
+    }
+
+    #[test]
+    fn the_scroll_thumb_stays_inside_the_view() {
+        let view = Rect::new(0.0, 100.0, 50.0, 300.0);
+        assert!(thumb_rect(view, 200.0, 0.0).is_none());
+        let top = thumb_rect(view, 400.0, 0.0).expect("a thumb");
+        assert_eq!((top.t, top.b), (100.0, 200.0));
+        let end = thumb_rect(view, 400.0, 200.0).expect("a thumb");
+        assert_eq!((end.t, end.b), (200.0, 300.0));
+        // A very long list: the thumb is still big enough to grab.
+        let long = thumb_rect(view, 100_000.0, 99_800.0).expect("a thumb");
+        assert_eq!((long.h(), long.b), (32.0, 300.0));
+    }
+
+    #[test]
+    fn times_and_sizes_are_readable() {
+        assert_eq!(format_time(-1.0), "0:00");
+        assert_eq!(format_time(65.9), "1:05");
+        assert_eq!(format_time(3661.0), "61:01");
+        assert_eq!(format_bytes(0), "1 КБ");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 МБ");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 ГБ");
     }
 }
