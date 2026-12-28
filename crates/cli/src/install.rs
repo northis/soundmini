@@ -446,7 +446,7 @@ pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool
     let mut remove_settings = all_settings;
     if !quiet && !yes && !all_settings {
         eprintln!("Remove Soundmini from {}?", dir.display());
-        remove_settings = ask_yes("Also delete .env and settings? [y/N]: ")?;
+        remove_settings = crate::ask_yes("Also delete .env and settings?", false)?;
     }
     let exe = dir.join("soundmini.exe");
     let env = dir.join(".env");
@@ -490,17 +490,6 @@ pub fn run_uninstall(all_users: bool, all_settings: bool, quiet: bool, yes: bool
         eprintln!("Uninstalled Soundmini from {}.", dir.display());
     }
     Ok(())
-}
-
-fn ask_yes(prompt: &str) -> Result<bool> {
-    print!("{prompt}");
-    use std::io::Write;
-    std::io::stdout().flush()?;
-    let answer = win::read_plain_line()?;
-    Ok(matches!(
-        answer.trim().to_lowercase().as_str(),
-        "y" | "yes" | "д" | "да"
-    ))
 }
 
 /// Default config path when nothing is installed: next to the exe.
