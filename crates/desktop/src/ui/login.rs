@@ -164,11 +164,7 @@ impl App {
     pub(super) fn logout(&mut self) {
         crate::log::write("login: logged out");
         self.config.clear_token();
-        self.config.remember_playback(
-            self.catalog.playlist_id(),
-            self.player.track().unwrap_or(0),
-            self.player.position(None),
-        );
+        self.persist_playback();
         let _ = self.config.save();
         self.player.clear();
         self.logged_in_email = None;
