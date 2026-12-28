@@ -84,9 +84,9 @@ impl Player {
     /// Go on after a pause. False when nothing is loaded and a track must be
     /// started instead.
     pub(super) fn resume(&mut self) -> bool {
-        self.playing = true;
         let loaded = self.is_loaded();
         if loaded {
+            self.playing = true;
             self.audio.resume();
         }
         loaded
@@ -154,8 +154,9 @@ mod tests {
         assert!(player.is_playing() && !player.is_loaded());
         player.pause();
         assert!(!player.is_playing());
-        // Nothing is loaded: the caller must start the track.
-        assert!(!player.resume());
+        // Nothing is loaded: the caller must start the track. Without one, as in
+        // an empty library, the player must not say that it plays.
+        assert!(!player.resume() && !player.is_playing());
         player.stop();
         assert_eq!((player.is_playing(), player.track()), (false, Some(7)));
         player.clear();
