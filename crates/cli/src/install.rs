@@ -222,6 +222,7 @@ pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
             args: "",
             working_dir: dir,
             description: "Soundmini",
+            app_id: None,
         },
     )?;
     shell::create_shortcut(
@@ -231,11 +232,13 @@ pub fn create_shortcuts(mode: &Mode, dir: &Path, exe: &Path, env_file: &Path) ->
             args: &format!("uninstall --env-file \"{}\"", env_file.to_string_lossy()),
             working_dir: dir,
             description: "Remove Soundmini",
+            app_id: Some("Northis.Soundmini.Uninstall"),
         },
     )?;
     // The Start Menu keeps a cached list: without this the shortcuts stay
     // invisible until Explorer is restarted.
     shell::notify_shell(group.parent().unwrap_or(&group));
+    shell::notify_shell(&group);
     write_uninstall_verb(mode, dir, exe, env_file)?;
     Ok(())
 }

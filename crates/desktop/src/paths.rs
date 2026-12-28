@@ -14,6 +14,8 @@ pub const UNINSTALL_KEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Soundmini Player";
 pub const SHORTCUT_NAME: &str = "Soundmini Player.lnk";
 pub const UNINSTALL_SHORTCUT_NAME: &str = "Uninstall Soundmini Player.lnk";
+/// AppUserModelID of the uninstall shortcut.
+pub const UNINSTALL_APP_ID: &str = "Northis.SoundminiPlayer.Uninstall";
 pub const URI_SCHEME: &str = "soundmini";
 
 fn env_path(key: &str, fallback: &str) -> PathBuf {

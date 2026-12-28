@@ -9,9 +9,10 @@ use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
 use soundmini_platform::exe_swap::{new_next_to, old_next_to, swap_exe};
+use soundmini_platform::os_error::english;
 use soundmini_platform::paths::{canonical_path, write_text_atomic};
 use soundmini_platform::registry::{self, Root};
-use soundmini_platform::shell::{create_shortcut, notify_shell, Shortcut};
+use soundmini_platform::shell::{create_shortcut, has_app_id, notify_shell, Shortcut};
 use soundmini_platform::wide;
 use windows::core::PCWSTR;
 
@@ -193,8 +194,16 @@ pub fn create_shortcuts(dir: &Path, exe: &Path) -> Result<()> {
             args: "",
             working_dir: dir,
             description: paths::PRODUCT,
+            app_id: None,
         },
     )?;
+    create_uninstall_shortcut(&group, dir, exe)?;
+    notify_shell(group.parent().unwrap_or(&group));
+    notify_shell(&group);
+    Ok(())
+}
+
+fn create_uninstall_shortcut(group: &Path, dir: &Path, exe: &Path) -> Result<()> {
     create_shortcut(
         &group.join(paths::UNINSTALL_SHORTCUT_NAME),
         &Shortcut {
@@ -202,10 +211,29 @@ pub fn create_shortcuts(dir: &Path, exe: &Path) -> Result<()> {
             args: "uninstall",
             working_dir: dir,
             description: &format!("Remove {}", paths::PRODUCT),
+            app_id: Some(paths::UNINSTALL_APP_ID),
         },
-    )?;
-    notify_shell(group.parent().unwrap_or(&group));
-    Ok(())
+    )
+}
+
+/// Versions up to 0.1.44 wrote the uninstall shortcut without its own ID, and an
+/// update from inside the player does not write shortcuts. A shortcut that the
+/// user deleted stays deleted.
+pub fn repair_uninstall_shortcut() {
+    let (Some(install), Ok(group)) = (find_install(), paths::start_menu_dir()) else {
+        return;
+    };
+    let lnk = group.join(paths::UNINSTALL_SHORTCUT_NAME);
+    if !lnk.is_file() || has_app_id(&lnk, paths::UNINSTALL_APP_ID) {
+        return;
+    }
+    match create_uninstall_shortcut(&group, &install.dir, &install.exe) {
+        Ok(()) => notify_shell(&group),
+        Err(err) => crate::log::write(&format!(
+            "cannot update the uninstall shortcut: {}",
+            english(err.as_ref())
+        )),
+    }
 }
 
 /// The optional desktop shortcut (the install screen asks).
@@ -219,6 +247,7 @@ pub fn create_desktop_shortcut(dir: &Path, exe: &Path) -> Result<()> {
             args: "",
             working_dir: dir,
             description: paths::PRODUCT,
+            app_id: None,
         },
     )?;
     notify_shell(&desktop);

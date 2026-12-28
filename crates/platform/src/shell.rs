@@ -9,6 +9,9 @@ pub struct Shortcut<'a> {
     pub args: &'a str,
     pub working_dir: &'a Path,
     pub description: &'a str,
+    /// AppUserModelID. Two shortcuts of one exe need it, or the Start Menu may
+    /// take them for one program.
+    pub app_id: Option<&'a str>,
 }
 
 #[cfg(windows)]
@@ -17,13 +20,20 @@ mod inner {
     use crate::paths::plain_path;
     use anyhow::{Context, Result};
     use std::path::Path;
-    use windows::core::{Interface, HSTRING};
+    use windows::core::{Interface, GUID, HSTRING, PROPVARIANT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
     use windows::Win32::UI::Shell::{
-        IShellLinkW, SHChangeNotify, ShellLink, SHCNE_UPDATEDIR, SHCNF_PATHW,
+        IShellLinkW, SHChangeNotify, ShellLink, SHCNE_UPDATEDIR, SHCNF_FLUSH, SHCNF_PATHW,
+    };
+
+    /// `System.AppUserModel.ID`.
+    const APP_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
     };
 
     pub fn create_shortcut(lnk: &Path, shortcut: &Shortcut) -> Result<()> {
@@ -43,6 +53,11 @@ mod inner {
             link.SetWorkingDirectory(&working_dir)?;
             link.SetDescription(&HSTRING::from(shortcut.description))?;
             link.SetIconLocation(&target, 0)?;
+            if let Some(id) = shortcut.app_id {
+                let properties: IPropertyStore = link.cast()?;
+                properties.SetValue(&APP_ID, &PROPVARIANT::from(id))?;
+                properties.Commit()?;
+            }
             link.cast::<IPersistFile>()?
                 .Save(&HSTRING::from(lnk.as_os_str()), true)
                 .with_context(|| format!("saving shortcut {} failed", lnk.display()))
@@ -55,7 +70,8 @@ mod inner {
         unsafe {
             SHChangeNotify(
                 SHCNE_UPDATEDIR,
-                SHCNF_PATHW,
+                // Wait for the delivery: an installer exits right after this.
+                SHCNF_PATHW | SHCNF_FLUSH,
                 Some(path.as_ptr().cast()),
                 None,
             )
@@ -81,6 +97,12 @@ pub fn create_shortcut(lnk: &Path, shortcut: &Shortcut) -> Result<()> {
     inner::create_shortcut(lnk, shortcut)
 }
 
+/// Does the shortcut file hold this AppUserModelID?
+pub fn has_app_id(lnk: &Path, app_id: &str) -> bool {
+    let id: Vec<u8> = app_id.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::read(lnk).is_ok_and(|bytes| bytes.windows(id.len()).any(|part| part == id))
+}
+
 /// Tell the shell that a folder changed, so that the Start Menu rescans it.
 /// Without this the shortcuts sit on disk but the menu keeps its cached list.
 pub fn notify_shell(path: &Path) {
@@ -101,8 +123,10 @@ mod tests {
             args: "uninstall --yes",
             working_dir: &dir,
             description: "About",
+            app_id: Some("Soundmini.Test"),
         };
         create_shortcut(&lnk, &shortcut).unwrap();
+        assert!(has_app_id(&lnk, "Soundmini.Test") && !has_app_id(&lnk, "Soundmini.Other"));
         let bytes = std::fs::read(&lnk).unwrap();
         let name = exe.file_name().unwrap().to_string_lossy();
         for text in [&*name, "uninstall --yes", "About"] {
