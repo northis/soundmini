@@ -3,7 +3,12 @@
 //! is longer than its `Content-Length`.
 
 use super::*;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::HeaderMap;
+use serde_json::{json, Value};
 use soundmini_core::sync::TagSpec;
+use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
 const COVER: &[u8] = include_bytes!("../../../static/icons/apple-touch-icon-180.png");
@@ -107,7 +112,7 @@ impl Reply {
 }
 
 /// An MP3 longer than two 64 KB stream chunks, with bytes that differ by position.
-fn write_track(path: &FsPath, title: &str, cover: Option<&[u8]>) {
+fn write_track(path: &Path, title: &str, cover: Option<&[u8]>) {
     let mut audio = Vec::new();
     for frame in 0..400 {
         audio.extend([0xFF, 0xFB, 0x90, 0x00]);

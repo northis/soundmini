@@ -84,8 +84,8 @@ desktop -> platform
 Old code does not follow all the rules yet. Do not copy these patterns. Delete a
 line when it is fixed.
 
-- Oversized files: first `desktop/src/ui.rs`, `server/src/main.rs`,
-  `cli/src/main.rs` and `cli/src/update.rs`.
+- Oversized files: first `desktop/src/ui.rs`, `cli/src/main.rs` and
+  `cli/src/update.rs`.
 - The GitHub release request: copies in `cli` and `desktop`.
 - Manual `extern "system"` blocks in `cli/src/win.rs`.
 - `unsafe` blocks without `// SAFETY:` comments.
