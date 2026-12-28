@@ -1,0 +1,224 @@
+//! The install screen.
+
+use super::jobs::{send_job, Job};
+use super::App;
+use crate::paint::Rect;
+use crate::theme::Palette;
+use crate::widgets::Variant;
+use crate::{install, paths, update, validate, widgets, win};
+use std::path::PathBuf;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_TEXT_ALIGNMENT_LEADING,
+};
+
+/// The default install folder as text for the field.
+pub(super) fn default_install_dir_text() -> String {
+    paths::default_install_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+impl App {
+    /// Take the pending Browse request (cleared when read).
+    pub(super) fn take_pending_browse(&mut self) -> Option<(HWND, String)> {
+        if !self.pending_browse {
+            return None;
+        }
+        self.pending_browse = false;
+        Some((self.hwnd, self.install_dir.clone()))
+    }
+
+    /// Sync the folder dialog result back into the field.
+    pub(super) fn browse_for_folder(&mut self, picked: windows::core::Result<Option<PathBuf>>) {
+        match picked {
+            Ok(Some(dir)) => {
+                self.install_dir = paths::install_dir_in(dir).to_string_lossy().to_string();
+                self.install_cursor.clamp_to(&self.install_dir);
+                self.install_path_check = validate::validate(&self.install_dir);
+                self.install_error = None;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.install_error = Some(format!("Не удалось открыть диалог: {err}"));
+            }
+        }
+    }
+
+    /// Re-run the validation after the field text changed.
+    pub(super) fn revalidate_install_path(&mut self) {
+        self.install_path_check = validate::validate(&self.install_dir);
+    }
+
+    pub(super) fn do_install(&mut self) {
+        // The validated path has its `%VAR%` parts expanded, the field text does not.
+        let validate::PathCheck::Ok(dir) = self.install_path_check.clone() else {
+            return;
+        };
+        self.installing = true;
+        self.focus = None;
+        self.install_error = None;
+        let desktop = self.desktop_shortcut;
+        let hwnd = self.hwnd.0 as isize;
+        // Off the UI thread, so the window shows the progress at once.
+        std::thread::spawn(move || {
+            let result = install::install_into(&dir, update::current_version());
+            if let (Ok(exe), true) = (&result, desktop) {
+                let _ = install::create_desktop_shortcut(&dir, exe);
+            }
+            send_job(hwnd, Job::Installed(result));
+            win::wake(hwnd, win::WM_SMP_DATA);
+        });
+    }
+
+    pub(super) fn draw_install(&mut self, p: Palette, size: (f32, f32)) {
+        let (w, h) = size;
+        self.layout.buttons.clear();
+        let card_w = 600.0f32.min(w - 40.0);
+        let card_h = 440.0f32.min(h - 40.0);
+        let card = Rect::new(
+            (w - card_w) / 2.0,
+            (h - card_h) / 2.0,
+            (w + card_w) / 2.0,
+            (h + card_h) / 2.0,
+        );
+        self.paint.fill_round(card, 14.0, p.panel);
+        self.paint.stroke_round(card, 14.0, p.border, 1.0);
+        self.draw_clef(
+            Rect::new(card.l + 24.0, card.t + 24.0, card.l + 66.0, card.t + 66.0),
+            p,
+        );
+        self.paint.text(
+            "Soundmini Player",
+            Rect::new(card.l + 78.0, card.t + 22.0, card.r - 24.0, card.t + 50.0),
+            20.0,
+            DWRITE_FONT_WEIGHT_BOLD,
+            p.text,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        self.paint.text_wrap(
+            "Установка только для текущего пользователя, без прав администратора",
+            Rect::new(card.l + 78.0, card.t + 51.0, card.r - 24.0, card.t + 86.0),
+            12.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            p.muted,
+        );
+
+        // Install path: label, editable field, browse button, inline error.
+        let dir_label = Rect::new(card.l + 24.0, card.t + 92.0, card.r - 24.0, card.t + 112.0);
+        self.paint.text(
+            "Папка установки",
+            dir_label,
+            12.0,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            p.muted,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        let browse_w = widgets::button_width(&self.paint, &["Обзор…"], 13.0, 92.0);
+        let field_rect = Rect::new(
+            card.l + 24.0,
+            card.t + 114.0,
+            card.r - 24.0 - browse_w - 8.0,
+            card.t + 150.0,
+        );
+        let browse_rect = Rect::new(
+            field_rect.r + 8.0,
+            field_rect.t,
+            card.r - 24.0,
+            field_rect.b,
+        );
+        let path_error = matches!(
+            self.install_path_check,
+            validate::PathCheck::Invalid(_)
+                | validate::PathCheck::NeedsElevation(_)
+                | validate::PathCheck::NotAFolder
+                | validate::PathCheck::NotWritable(_)
+                | validate::PathCheck::Empty
+        );
+        self.draw_field(
+            "install_dir",
+            field_rect,
+            "C:\\Users\\Имя\\AppData\\Local\\Programs\\SoundminiPlayer",
+            path_error,
+            p,
+        );
+        self.draw_button(
+            "browse",
+            browse_rect,
+            "Обзор…",
+            (Variant::Default, 13.0),
+            !self.installing,
+            p,
+        );
+
+        // Inline validation message under the field, wrapped over two lines.
+        let error_text = self
+            .install_error
+            .clone()
+            .or_else(|| self.install_path_check.message());
+        if let Some(message) = error_text {
+            self.paint.text_wrap(
+                &message,
+                Rect::new(card.l + 24.0, card.t + 156.0, card.r - 24.0, card.t + 200.0),
+                12.0,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                p.danger,
+            );
+        }
+
+        // Desktop shortcut checkbox.
+        let checkbox_rect = Rect::new(card.l + 24.0, card.t + 212.0, card.r - 24.0, card.t + 240.0);
+        let toggle_state = self.control_state("desktop_toggle", !self.installing);
+        widgets::checkbox(
+            &self.paint,
+            &p,
+            checkbox_rect,
+            self.desktop_shortcut,
+            toggle_state,
+        );
+        self.paint.text(
+            "Ярлык на рабочем столе",
+            Rect::new(
+                card.l + 24.0 + 26.0,
+                card.t + 212.0,
+                card.r - 24.0,
+                card.t + 240.0,
+            ),
+            13.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            if toggle_state == widgets::State::Disabled {
+                p.muted
+            } else {
+                p.text
+            },
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        if !self.installing {
+            self.layout.buttons.insert("desktop_toggle", checkbox_rect);
+        }
+        self.paint.text_wrap(
+            "Ярлыки в меню «Пуск» и деинсталлятор создаются всегда.",
+            Rect::new(card.l + 24.0, card.t + 242.0, card.r - 24.0, card.t + 274.0),
+            12.0,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            p.muted,
+        );
+
+        // Install button: disabled while installing or while the path is bad.
+        let can_install = !self.installing && self.install_path_check.is_ok();
+        let ok_labels = ["Установить", "Установка…"];
+        let ok_w = widgets::button_width(&self.paint, &ok_labels, 14.0, 170.0);
+        let ok_r = card.r - 24.0;
+        let ok_rect = Rect::new(ok_r - ok_w, card.b - 60.0, ok_r, card.b - 20.0);
+        let ok_label = ok_labels[usize::from(self.installing)];
+        self.draw_button(
+            "dialog_ok",
+            ok_rect,
+            ok_label,
+            (Variant::Accent, 14.0),
+            can_install,
+            p,
+        );
+    }
+}

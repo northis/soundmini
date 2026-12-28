@@ -84,7 +84,9 @@ desktop -> platform
 Old code does not follow all the rules yet. Do not copy these patterns. Delete a
 line when it is fixed.
 
-- Oversized files: first `desktop/src/ui.rs`, then `cli/src/init.rs`.
+- Oversized files: `cli/src/init.rs`, `desktop/src/widgets.rs` and
+  `desktop/src/paint.rs`.
+- One `App` struct in `desktop/src/ui.rs` holds the state of all screens.
 - The GitHub release request: copies in `cli` and `desktop`.
 - Manual `extern "system"` blocks in `cli/src/win.rs`.
 - `unsafe` blocks without `// SAFETY:` comments.
