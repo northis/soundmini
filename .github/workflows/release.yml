@@ -118,10 +118,6 @@ jobs:
           pattern: soundmini-*
           path: dist
           merge-multiple: true
-      - name: Keep the old player asset name
-        # shortcut: players up to v0.1.33 look for this name and otherwise install
-        # the host utility over themselves; remove when none of them is in use.
-        run: cp dist/soundmini-player-installer-x86_64-pc-windows-msvc.exe dist/soundmini-player-x86_64-pc-windows-msvc.exe
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
