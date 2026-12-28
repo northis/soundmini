@@ -116,7 +116,7 @@ impl App {
             }
             Some("tracks") => {
                 self.pressed_row = self.row_at(mx, my);
-                self.selected = self.pressed_row.or(self.selected);
+                self.catalog.selected = self.pressed_row.or(self.catalog.selected);
             }
             Some(id) if is_field(id) => self.press_field(mx),
             _ => {}

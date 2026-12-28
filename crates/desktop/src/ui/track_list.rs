@@ -54,19 +54,9 @@ pub(super) fn format_time(seconds: f64) -> String {
 impl App {
     /// Move the selected row by *step* rows and keep it in view.
     pub(super) fn move_selection(&mut self, step: i32) {
-        let Some(last) = self.sorted.len().checked_sub(1) else {
+        let Some(index) = self.catalog.move_selection(step) else {
             return;
         };
-        let at = self
-            .sorted
-            .iter()
-            .position(|&i| Some(self.tracks[i].id) == self.selected);
-        let index = match at {
-            Some(at) => (at as i32).saturating_add(step).clamp(0, last as i32) as usize,
-            None if step == i32::MAX => last,
-            None => 0,
-        };
-        self.selected = Some(self.tracks[self.sorted[index]].id);
         let top = index as f32 * ROW_H;
         let lowest = top + ROW_H - self.layout.list.h();
         self.scroll_to(false, self.scroll.min(top).max(lowest));
@@ -178,8 +168,13 @@ impl App {
     }
 
     pub(super) fn draw_rows(&mut self, p: Palette, c: Columns) {
-        if self.tracks.is_empty() {
-            if let Some(error) = self.error.as_ref().filter(|_| !self.loading) {
+        if self.catalog.is_empty() {
+            if let Some(error) = self
+                .catalog
+                .error
+                .as_ref()
+                .filter(|_| !self.catalog.loading)
+            {
                 let list = self.layout.list;
                 self.paint.text_center(
                     "Не удалось загрузить библиотеку",
@@ -195,7 +190,7 @@ impl App {
                     DWRITE_FONT_WEIGHT_NORMAL,
                     p.danger,
                 );
-            } else if self.loaded {
+            } else if self.catalog.loaded {
                 self.paint.text_center(
                     "Библиотека пуста",
                     Rect::new(
@@ -244,8 +239,10 @@ impl App {
         let list_bottom = self.layout.list.b;
         let first = (self.scroll / ROW_H).floor() as usize;
         let visible = (self.layout.list.h() / ROW_H).ceil() as usize + 2;
-        for index in first..(first + visible).min(self.sorted.len()) {
-            let track = self.tracks[self.sorted[index]].clone();
+        for index in first..first + visible {
+            let Some(track) = self.catalog.row(index).cloned() else {
+                break;
+            };
             let top = list_top + index as f32 * ROW_H - self.scroll;
             if top + ROW_H < list_top || top > list_bottom {
                 continue;

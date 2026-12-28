@@ -7,7 +7,6 @@ use super::self_update::UpdateState;
 use super::sync::{Sync, SYNC_H};
 use super::track_list::HEAD_H;
 use super::App;
-use crate::api::{Playlist, Track};
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets::{icon, Variant};
@@ -28,31 +27,12 @@ pub(super) fn rect_str(key: &str) -> &'static str {
     }
 }
 
-/// Track indexes in the order of the list.
-fn track_order(tracks: &[Track], key: &str, asc: bool) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..tracks.len()).collect();
-    order.sort_by(|&a, &b| {
-        let (a, b) = (&tracks[a], &tracks[b]);
-        let ord = match key {
-            "title" => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-            "artist" => a.artist.to_lowercase().cmp(&b.artist.to_lowercase()),
-            _ => a.number.cmp(&b.number),
-        };
-        if asc {
-            ord
-        } else {
-            ord.reverse()
-        }
-    });
-    order
-}
-
 impl App {
     pub(super) fn start_reload(&mut self) {
-        if self.loading {
+        if self.catalog.loading {
             return;
         }
-        self.loading = true;
+        self.catalog.loading = true;
         let api = self.api.clone();
         let hwnd: isize = self.hwnd.0 as isize;
         std::thread::spawn(move || {
@@ -77,18 +57,14 @@ impl App {
         });
     }
 
-    fn current_playlist(&self) -> Option<&Playlist> {
-        self.playlists.iter().find(|pl| pl.id == self.playlist_id)
-    }
-
     pub(super) fn load_tracks(&mut self) {
-        if self.playlist_id == 0 || self.loading {
+        if self.catalog.playlist_id() == 0 || self.catalog.loading {
             return;
         }
-        self.loading = true;
-        self.loaded = false;
+        self.catalog.loading = true;
+        self.catalog.loaded = false;
         let api = self.api.clone();
-        let id = self.playlist_id;
+        let id = self.catalog.playlist_id();
         let hwnd: isize = self.hwnd.0 as isize;
         std::thread::spawn(move || {
             let payload = match api.tracks(id) {
@@ -102,29 +78,27 @@ impl App {
 
     pub(super) fn rebuild_sorted(&mut self) {
         let asc = self.config.sort_dir != "desc";
-        self.sorted = track_order(&self.tracks, &self.config.sort, asc);
+        self.catalog.sort(&self.config.sort, asc);
     }
 
     /// Restore the current track/position remembered for this playlist.
     pub(super) fn restore_position(&mut self) {
-        if let Some(saved) = self.config.playback(self.playlist_id).cloned() {
-            if self.tracks.iter().any(|t| t.id == saved.track_id) {
+        if let Some(saved) = self.config.playback(self.catalog.playlist_id()).cloned() {
+            if self.catalog.track(saved.track_id).is_some() {
                 self.player.select(saved.track_id);
             }
         }
     }
 
     pub(super) fn switch_playlist(&mut self, id: i64) {
-        if id == self.playlist_id {
+        if id == self.catalog.playlist_id() {
             return;
         }
         self.persist_playback();
         let _ = self.config.save();
-        self.playlist_id = id;
+        self.catalog.open(id);
         self.config.last_playlist = Some(id);
         let _ = self.config.save();
-        self.tracks.clear();
-        self.sorted.clear();
         self.player.clear();
         self.scroll = 0.0;
         self.load_tracks();
@@ -147,10 +121,11 @@ impl App {
             p.text,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
-        let syncable = self.current_playlist().filter(|pl| pl.syncable);
+        let syncable = self.catalog.playlist().filter(|pl| pl.syncable);
         let sync_ready = syncable.map(|pl| pl.sync_available);
         let current_name = self
-            .current_playlist()
+            .catalog
+            .playlist()
             .map(|pl| format!("{} ({})", pl.name, pl.track_count))
             .unwrap_or_else(|| "Плейлист".to_string());
         let bar_button = |l: f32, w: f32| Rect::new(l, 9.0, l + w, TOPBAR_H - 9.0);
@@ -196,9 +171,9 @@ impl App {
         let picker = bar_button(picker_l, room.clamp(120.0, 200.0));
         let menu_t = picker.b + 8.0;
         let fit = ((h - 8.0 - menu_t) / MENU_ROW_H).max(1.0) as usize;
-        let menu_h = self.playlists.len().min(MENU_ROWS).min(fit) as f32 * MENU_ROW_H;
+        let menu_h = self.catalog.playlists().len().min(MENU_ROWS).min(fit) as f32 * MENU_ROW_H;
         self.layout.playlist_menu = Rect::new(picker.l, menu_t, picker.l + MENU_W, menu_t + menu_h);
-        let can_pick = !self.playlists.is_empty();
+        let can_pick = !self.catalog.playlists().is_empty();
         self.draw_button(
             "playlist",
             picker,
@@ -237,7 +212,7 @@ impl App {
             refresh,
             icon::REFRESH,
             icon_style,
-            !self.loading,
+            !self.catalog.loading,
             p,
         );
         x = refresh.r + 8.0;
@@ -314,31 +289,5 @@ impl App {
     fn label_width(&self, label: &str) -> f32 {
         let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
         self.paint.measure_text(label, 12.0, weight) + 24.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Catches: a case-sensitive sort, and a wrong order of equal keys.
-    #[test]
-    fn tracks_sort_by_the_chosen_column_and_keep_the_order_of_equal_ones() {
-        let track = |number, title: &str, artist: &str| Track {
-            number,
-            title: title.to_string(),
-            artist: artist.to_string(),
-            ..Default::default()
-        };
-        let tracks = [
-            track(3, "весна", "B"),
-            track(1, "Arc", "a"),
-            track(2, "Бор", "b"),
-        ];
-        assert_eq!(track_order(&tracks, "number", true), [1, 2, 0]);
-        assert_eq!(track_order(&tracks, "number", false), [0, 2, 1]);
-        assert_eq!(track_order(&tracks, "title", true), [1, 2, 0]);
-        assert_eq!(track_order(&tracks, "artist", true), [1, 0, 2]);
-        assert_eq!(track_order(&tracks, "artist", false), [0, 2, 1]);
     }
 }

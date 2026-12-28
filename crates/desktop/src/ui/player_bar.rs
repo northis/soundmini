@@ -46,7 +46,7 @@ impl App {
         // Controls.
         let controls_center = w / 2.0;
         let cy = top + 30.0;
-        let any = !self.sorted.is_empty();
+        let any = !self.catalog.is_empty();
         let toggle = |on: bool| {
             if on {
                 Variant::GhostSelected

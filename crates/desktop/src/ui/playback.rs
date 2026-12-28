@@ -6,20 +6,6 @@ use crate::api::Track;
 use crate::{paths, win};
 use std::path::PathBuf;
 
-/// Place in the list of the track to play after *current*. *shuffle* is a random
-/// number: with it the next track is any one but the current. *len* is not 0.
-fn next_index(current: Option<usize>, len: usize, direction: i32, shuffle: Option<i32>) -> usize {
-    let len = len as i32;
-    let next = match (current, shuffle) {
-        (Some(index), Some(random)) if direction > 0 && len > 1 => {
-            (index as i32 + 1 + random % (len - 1)) % len
-        }
-        (Some(index), _) => (index as i32 + direction + len) % len,
-        (None, _) => 0,
-    };
-    next as usize
-}
-
 impl App {
     pub(super) fn is_muted(&self) -> bool {
         self.config.muted || self.config.volume <= 0.001
@@ -36,7 +22,8 @@ impl App {
 
     /// Play position in seconds, or the remembered one before the first play.
     pub(super) fn position(&self) -> f64 {
-        self.player.position(self.config.playback(self.playlist_id))
+        self.player
+            .position(self.config.playback(self.catalog.playlist_id()))
     }
 
     pub(super) fn seek_to(&mut self, at: f64) {
@@ -51,12 +38,16 @@ impl App {
 
     /// The track played to its end: go on as repeat and shuffle say.
     pub(super) fn track_finished(&mut self) {
-        let last = self.sorted.last().map(|&i| self.tracks[i].id);
         match self.player.track() {
             Some(id) if self.config.repeat == "one" => self.play_track(id, 0.0),
-            Some(id) if self.config.repeat == "off" && !self.config.shuffle && last == Some(id) => {
+            Some(id)
+                if self.config.repeat == "off"
+                    && !self.config.shuffle
+                    && self.catalog.is_last(id) =>
+            {
                 self.player.stop();
-                self.config.remember_playback(self.playlist_id, id, 0.0);
+                self.config
+                    .remember_playback(self.catalog.playlist_id(), id, 0.0);
             }
             _ => self.next_track(1),
         }
@@ -72,7 +63,7 @@ impl App {
     pub(super) fn current(&self) -> Option<Track> {
         self.player
             .track()
-            .and_then(|id| self.tracks.iter().find(|t| t.id == id).cloned())
+            .and_then(|id| self.catalog.track(id).cloned())
     }
 
     pub(super) fn cache_path_for(&self, track: &Track) -> PathBuf {
@@ -80,16 +71,16 @@ impl App {
     }
 
     pub(super) fn play_track(&mut self, track_id: i64, start_s: f64) {
-        let Some(track) = self.tracks.iter().find(|t| t.id == track_id).cloned() else {
+        let Some(track) = self.catalog.track(track_id).cloned() else {
             return;
         };
-        self.selected = Some(track_id);
+        self.catalog.selected = Some(track_id);
         crate::log::write(&format!("track {track_id}: play ({})", track.format));
         let cached = self.cache_path_for(&track);
         if cached.is_file() {
             self.player.play(track_id, Some(cached), start_s);
             self.config
-                .remember_playback(self.playlist_id, track_id, start_s);
+                .remember_playback(self.catalog.playlist_id(), track_id, start_s);
             let _ = self.config.save();
             return;
         }
@@ -130,54 +121,29 @@ impl App {
         } else if !self.player.resume() {
             if let Some(id) = self.player.track() {
                 self.play_track(id, self.position());
-            } else if let Some(&first) = self.sorted.first() {
-                let id = self.tracks[first].id;
-                self.play_track(id, 0.0);
+            } else if let Some(first) = self.catalog.row(0) {
+                self.play_track(first.id, 0.0);
             }
         }
         self.persist_playback();
     }
 
     pub(super) fn next_track(&mut self, direction: i32) {
-        if self.sorted.is_empty() {
-            return;
-        }
-        let current_index = self
-            .player
-            .track()
-            .and_then(|id| self.sorted.iter().position(|&i| self.tracks[i].id == id));
         // The clock is random enough for shuffle.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let ticks = now.map_or(0, |d| d.subsec_nanos() / 100) as i32;
         let shuffle = self.config.shuffle.then_some(ticks);
-        let next = next_index(current_index, self.sorted.len(), direction, shuffle);
-        let id = self.tracks[self.sorted[next]].id;
-        self.play_track(id, 0.0);
+        let next = self.catalog.next(self.player.track(), direction, shuffle);
+        if let Some(id) = next {
+            self.play_track(id, 0.0);
+        }
     }
 
     pub(super) fn persist_playback(&mut self) {
         if let Some(track_id) = self.player.track() {
             let position = self.position();
             self.config
-                .remember_playback(self.playlist_id, track_id, position);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_next_track_wraps_and_shuffle_never_repeats_the_current_one() {
-        assert_eq!(next_index(None, 3, -1, None), 0);
-        assert_eq!(next_index(Some(2), 3, 1, None), 0);
-        assert_eq!(next_index(Some(0), 3, -1, None), 2);
-        for random in 0..10 {
-            assert_ne!(next_index(Some(1), 3, 1, Some(random)), 1);
-            // Back goes back also in shuffle.
-            assert_eq!(next_index(Some(1), 3, -1, Some(random)), 0);
-            assert_eq!(next_index(Some(0), 1, 1, Some(random)), 0);
+                .remember_playback(self.catalog.playlist_id(), track_id, position);
         }
     }
 }

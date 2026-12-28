@@ -24,8 +24,10 @@ pub(super) struct PlaylistMenu {
 
 impl App {
     pub(super) fn open_playlist_menu(&mut self) {
-        let current = self.playlists.iter().map(|pl| pl.id);
-        let at = current.clone().position(|id| id == self.playlist_id);
+        let current = self.catalog.playlists().iter().map(|pl| pl.id);
+        let at = current
+            .clone()
+            .position(|id| id == self.catalog.playlist_id());
         self.playlist_menu = Some(PlaylistMenu {
             at: at.unwrap_or(0),
             scroll: 0.0,
@@ -35,7 +37,7 @@ impl App {
 
     /// Highlight the row *step* rows away and keep it in view.
     fn move_playlist_menu(&mut self, step: i32) {
-        let last = self.playlists.len().saturating_sub(1) as i32;
+        let last = self.catalog.playlists().len().saturating_sub(1) as i32;
         let Some(menu) = &mut self.playlist_menu else {
             return;
         };
@@ -54,14 +56,14 @@ impl App {
         };
         if self.scroll_drag.is_none() && rect.contains(x, y) {
             let row = ((y - rect.t + menu.scroll) / MENU_ROW_H) as usize;
-            menu.at = row.min(self.playlists.len().saturating_sub(1));
+            menu.at = row.min(self.catalog.playlists().len().saturating_sub(1));
         }
     }
 
     /// Close the playlist menu and switch to its highlighted row.
     pub(super) fn pick_playlist(&mut self) {
         let menu = self.playlist_menu.take();
-        let id = menu.and_then(|menu| self.playlists.get(menu.at).map(|pl| pl.id));
+        let id = menu.and_then(|menu| self.catalog.playlists().get(menu.at).map(|pl| pl.id));
         if let Some(id) = id {
             self.switch_playlist(id);
         }
@@ -97,14 +99,14 @@ impl App {
         self.paint.stroke_round(frame, 8.0, p.border, 1.0);
         self.paint.push_clip(rect);
         let first = (menu.scroll / MENU_ROW_H) as usize;
-        let rows = self.playlists.iter().enumerate();
+        let rows = self.catalog.playlists().iter().enumerate();
         for (index, playlist) in rows.skip(first).take(MENU_ROWS + 1) {
             let t = rect.t + index as f32 * MENU_ROW_H - menu.scroll;
             let row = Rect::new(rect.l, t, rect.r - SCROLLBAR_W, t + MENU_ROW_H);
             if index == menu.at {
                 self.paint.fill_round(row, 5.0, p.border_soft);
             }
-            let (weight, color) = if playlist.id == self.playlist_id {
+            let (weight, color) = if playlist.id == self.catalog.playlist_id() {
                 (DWRITE_FONT_WEIGHT_SEMI_BOLD, p.accent)
             } else {
                 (DWRITE_FONT_WEIGHT_NORMAL, p.text)

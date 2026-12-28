@@ -31,7 +31,7 @@ impl App {
 
     /// Ask the server to load the new tracks of the playlist, then follow it.
     pub(super) fn start_sync(&mut self) {
-        let id = self.playlist_id;
+        let id = self.catalog.playlist_id();
         self.sync = Some(Sync {
             running: true,
             hidden: false,

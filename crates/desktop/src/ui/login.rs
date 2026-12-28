@@ -146,7 +146,7 @@ impl App {
         crate::log::write("login: logged out");
         self.config.clear_token();
         self.config.remember_playback(
-            self.playlist_id,
+            self.catalog.playlist_id(),
             self.player.track().unwrap_or(0),
             self.player.position(None),
         );

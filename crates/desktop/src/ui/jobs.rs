@@ -69,7 +69,7 @@ impl App {
         for job in jobs {
             match job {
                 Job::Playlists(list, _sync, err) => {
-                    self.loading = false;
+                    self.catalog.loading = false;
                     if err.as_deref().is_some_and(|m| m.contains("UNAUTHORIZED")) {
                         self.require_login();
                         continue;
@@ -77,49 +77,32 @@ impl App {
                     if let Some(err) = &err {
                         crate::log::write(&format!("library: playlists failed: {err}"));
                     }
-                    self.error = err;
-                    self.playlists = list;
+                    self.catalog.error = err;
+                    self.catalog.set_playlists(list);
                     self.covers.retry_failed();
-                    if !self.playlists.is_empty() {
-                        let exists = self.playlists.iter().any(|p| p.id == self.playlist_id);
-                        if !exists {
-                            let fallback = self
-                                .playlists
-                                .iter()
-                                .find(|p| p.syncable)
-                                .or_else(|| self.playlists.first())
-                                .map(|p| p.id)
-                                .unwrap_or(0);
-                            self.playlist_id = fallback;
-                        }
-                        need_reload = true;
-                    } else {
-                        self.loaded = true;
-                        self.tracks.clear();
-                        self.sorted.clear();
-                    }
+                    need_reload |= !self.catalog.playlists().is_empty();
                 }
                 Job::Tracks(id, tracks) => {
-                    self.loading = false;
-                    self.loaded = true;
-                    self.error = None;
+                    self.catalog.loading = false;
+                    self.catalog.loaded = true;
+                    self.catalog.error = None;
                     crate::log::write(&format!(
                         "library: playlist {id} has {} tracks",
                         tracks.len()
                     ));
-                    if id == self.playlist_id {
-                        self.tracks = tracks;
-                        self.rebuild_sorted();
+                    if id == self.catalog.playlist_id() {
+                        let asc = self.config.sort_dir != "desc";
+                        self.catalog.set_tracks(tracks, &self.config.sort, asc);
                         self.restore_position();
                     }
                 }
                 Job::TracksFailed(message) => {
-                    self.loading = false;
+                    self.catalog.loading = false;
                     crate::log::write(&format!("library: tracks failed: {message}"));
                     if message.contains("UNAUTHORIZED") {
                         self.require_login();
                     } else {
-                        self.error = Some(message);
+                        self.catalog.error = Some(message);
                     }
                 }
                 Job::Cover(url, kind, image) => {

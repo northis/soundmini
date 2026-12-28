@@ -26,12 +26,12 @@ impl App {
         match self.playlist_menu.as_ref().filter(|_| in_menu) {
             Some(menu) => (
                 self.layout.playlist_menu,
-                self.playlists.len() as f32 * MENU_ROW_H,
+                self.catalog.playlists().len() as f32 * MENU_ROW_H,
                 menu.scroll,
             ),
             None => (
                 self.layout.list,
-                self.sorted.len() as f32 * ROW_H,
+                self.catalog.len() as f32 * ROW_H,
                 self.scroll,
             ),
         }

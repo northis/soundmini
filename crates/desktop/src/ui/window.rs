@@ -1,6 +1,7 @@
 //! Start of the player, the message loop and the window procedure.
 
 use super::actions::DeferredAction;
+use super::catalog::Catalog;
 use super::existing_install::offer_existing;
 use super::field::show_field_menu;
 use super::frame::brand_icon;
@@ -120,17 +121,10 @@ pub fn run(version: &str, commit: &str) -> Result<()> {
         connecting: false,
         logged_in_email: None,
         login_error: None,
-        playlists: Vec::new(),
-        playlist_id: config.last_playlist.unwrap_or(0),
-        tracks: Vec::new(),
-        sorted: Vec::new(),
-        selected: None,
+        catalog: Catalog::new(config.last_playlist.unwrap_or(0)),
         hover: None,
         pressed_row: None,
         scroll: 0.0,
-        loaded: false,
-        loading: false,
-        error: None,
         player,
         volume_drag: false,
         seek_drag: None,

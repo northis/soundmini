@@ -83,7 +83,7 @@ impl App {
             "logout" => self.logout(),
             // Track list and player bar.
             "tracks" => {
-                if let Some(id) = self.selected {
+                if let Some(id) = self.catalog.selected {
                     if self.player.track() == Some(id) && self.player.is_playing() {
                         self.preview_open = true;
                     } else if self.player.track() == Some(id) {

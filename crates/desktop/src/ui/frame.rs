@@ -137,7 +137,9 @@ impl App {
         }
         if id == "tracks" {
             let row = self.layout.rows.iter();
-            let row = row.clone().find(|(id, _)| Some(*id) == self.selected);
+            let row = row
+                .clone()
+                .find(|(id, _)| Some(*id) == self.catalog.selected);
             let ring = row.map_or(rect, |(_, row)| *row).inset(2.0, 2.0);
             self.paint.push_clip(rect);
             self.paint.stroke_round(ring, 6.0, p.accent, 2.0);

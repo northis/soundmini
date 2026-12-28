@@ -2,6 +2,7 @@
 //! Each child module holds one part of its behavior and drawing.
 
 mod actions;
+mod catalog;
 mod clipboard;
 mod covers;
 mod existing_install;
@@ -29,11 +30,12 @@ mod window;
 pub use existing_install::run_uninstall;
 pub use window::{run, wnd_proc};
 
-use crate::api::{Api, Playlist, ServerVersion, Track};
+use crate::api::{Api, ServerVersion};
 use crate::config::Config;
 use crate::covers::Covers;
 use crate::paint::Paint;
 use crate::{update, validate, widgets};
+use catalog::Catalog;
 use layout::Layout;
 use player::Player;
 use playlist_menu::PlaylistMenu;
@@ -95,18 +97,10 @@ pub struct App {
     login_error: Option<String>,
 
     // library
-    playlists: Vec<Playlist>,
-    playlist_id: i64,
-    tracks: Vec<Track>,
-    sorted: Vec<usize>,
-    /// Row the keyboard acts on.
-    selected: Option<i64>,
+    catalog: Catalog,
     hover: Option<i64>,
     pressed_row: Option<i64>,
     scroll: f32,
-    loaded: bool,
-    loading: bool,
-    error: Option<String>,
 
     player: Player,
     volume_drag: bool,
