@@ -2,8 +2,11 @@
 //! aac/m4a, vorbis, flac, wav), with pause, seek, volume and a sample-counted
 //! play position for the player bar.
 
+use anyhow::Result;
 use rodio::Source;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -164,13 +167,88 @@ where
     }
 }
 
-type FileDecoder = rodio::Decoder<std::io::BufReader<std::fs::File>>;
-
-fn open(path: &std::path::Path) -> Option<FileDecoder> {
-    // From a `File`, not a reader: m4a needs the file length.
-    rodio::Decoder::try_from(std::fs::File::open(path).ok()?).ok()
+/// The part of a file from `start` to its end.
+struct Tail {
+    file: File,
+    start: u64,
 }
 
+impl Read for Tail {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Seek for Tail {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let to = match to {
+            SeekFrom::Start(at) => SeekFrom::Start(at.saturating_add(self.start)),
+            other => other,
+        };
+        let at = self.file.seek(to)?;
+        at.checked_sub(self.start)
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    }
+}
+
+/// Start of the sound in an MP3 that is packed into a WAV container, after an
+/// optional ID3v2 tag. The decoder takes such a file for a WAV and knows no MP3
+/// codec there. None for all other files.
+fn mp3_in_wav(file: &mut (impl Read + Seek)) -> io::Result<Option<u64>> {
+    const WAVE_FORMAT_MPEGLAYER3: [u8; 2] = [0x55, 0];
+    let mut tag = [0; 10];
+    file.read_exact(&mut tag)?;
+    let mut at = 0;
+    if tag.starts_with(b"ID3") {
+        let size = tag[6..].iter().fold(0, |n, b| n << 7 | u64::from(b & 0x7f));
+        let footer = if tag[5] & 0x10 != 0 { 10 } else { 0 };
+        at = 10 + size + footer;
+    }
+    file.seek(SeekFrom::Start(at))?;
+    let mut riff = [0; 12];
+    file.read_exact(&mut riff)?;
+    if !riff.starts_with(b"RIFF") || !riff.ends_with(b"WAVE") {
+        return Ok(None);
+    }
+    at += 12;
+    let mut is_mp3 = false;
+    loop {
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk)?;
+        at += 8;
+        let [a, b, c, d, size @ ..] = chunk;
+        match &[a, b, c, d] {
+            b"fmt " => {
+                let mut format = [0; 2];
+                file.read_exact(&mut format)?;
+                is_mp3 = format == WAVE_FORMAT_MPEGLAYER3;
+            }
+            b"data" => return Ok(is_mp3.then_some(at)),
+            _ => {}
+        }
+        // Chunks start at even offsets.
+        let size = u64::from(u32::from_le_bytes(size));
+        at += size + size % 2;
+        file.seek(SeekFrom::Start(at))?;
+    }
+}
+
+type FileDecoder = rodio::Decoder<BufReader<Tail>>;
+
+fn open(path: &Path) -> Result<FileDecoder> {
+    let mut file = File::open(path)?;
+    // An error here is a short or damaged file: the decoder reports it.
+    let start = mp3_in_wav(&mut file).ok().flatten().unwrap_or(0);
+    file.seek(SeekFrom::Start(start))?;
+    let len = file.metadata()?.len().saturating_sub(start);
+    let decoder = rodio::Decoder::builder()
+        .with_data(BufReader::new(Tail { file, start }))
+        // m4a needs the length.
+        .with_byte_len(len)
+        .with_seekable(true)
+        .build()?;
+    Ok(decoder)
+}
 fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
     use rodio::{OutputStream, OutputStreamBuilder, Sink};
     let mut output: Option<OutputStream> = None;
@@ -192,12 +270,15 @@ fn worker(rx: mpsc::Receiver<Command>, shared: Arc<Shared>) {
             return None;
         };
         let mixer = output.mixer();
-        let Some(mut decoder) = open(path) else {
-            crate::log::write(&format!(
-                "playback failed: cannot decode {}",
-                path.display()
-            ));
-            return None;
+        let mut decoder = match open(path) {
+            Ok(decoder) => decoder,
+            Err(err) => {
+                crate::log::write(&format!(
+                    "playback failed: cannot decode {}: {err}",
+                    path.display()
+                ));
+                return None;
+            }
         };
         let duration = decoder
             .total_duration()
@@ -308,9 +389,33 @@ mod tests {
         // Their codecs are separate features of the decoder library.
         for name in ["tone.wav", "tone.ogg"] {
             let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
-            let samples = open(path.as_ref()).map(Iterator::count);
+            let samples = open(path.as_ref()).map(Iterator::count).ok();
             assert!(samples > Some(1000), "{name}: {samples:?}");
         }
+    }
+
+    // Catches: an MP3 in a WAV container, which other players play, but the
+    // decoder library rejects.
+    #[test]
+    fn an_mp3_in_a_wav_container_plays_and_seeks() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/tone-mp3.wav");
+        let wav = std::fs::read(path).unwrap();
+        // The size of the tag is 200: seven bits in each byte.
+        let mut tagged = b"ID3\x04\0\0\0\0\x01\x48".to_vec();
+        tagged.resize(210, 0);
+        tagged.extend(&wav);
+        let name = format!("smp-mp3-in-wav-{}.audio", std::process::id());
+        let copy = std::env::temp_dir().join(name);
+        std::fs::write(&copy, tagged).unwrap();
+        for path in [path.as_ref(), copy.as_path()] {
+            let samples = open(path).expect("decoder").count();
+            assert!((40_000..50_000).contains(&samples), "{samples}");
+            let mut decoder = open(path).expect("decoder");
+            decoder.try_seek(Duration::from_millis(500)).unwrap();
+            let left = decoder.count();
+            assert!((10_000..30_000).contains(&left), "{left}");
+        }
+        let _ = std::fs::remove_file(&copy);
     }
 
     #[test]
