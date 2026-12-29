@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Soundmini is a self-hosted music library. A Docker service serves the web player
-and the API, a host utility manages it, and a native Windows player connects to it.
+and the API, a host utility for Windows and Linux manages it, and native players for
+Windows and Android connect to it.
 
 Before you change code, you MUST also read the rules for that code:
 
@@ -21,7 +22,9 @@ crates/
   ytmusic/    # YouTube Music search and download through yt-dlp
 android/      # Android client in Kotlin
 static/       # PWA: plain JavaScript, CSS and HTML, no build step
-deploy/docker/  # Dockerfile and compose files
+deploy/
+  docker/     # Dockerfile and compose files
+  install.sh  # Installs the host utility on Linux; a release asset
 docs/         # Requirements and images
 ```
 
