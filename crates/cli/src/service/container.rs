@@ -1,7 +1,7 @@
 //! The service container: start, health, status and rollback.
 
 use super::compose::{env_values, image, render_compose_with};
-use super::docker::{docker, docker_for, find_docker};
+use super::docker::{docker, docker_for, require_docker};
 use anyhow::{bail, Result};
 use soundmini_platform::paths::write_text_atomic;
 use soundmini_platform::version::compare_tags;
@@ -82,13 +82,7 @@ fn resolve_start_tag(
 /// Pull the image for *tag* and (re)create the service container with the settings
 /// from `.env`. Shared by `start` and `update`.
 pub(crate) fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) -> Result<()> {
-    if find_docker().is_none() {
-        bail!("docker was not found in PATH");
-    }
-    let (ok, _) = docker(&["info"], true)?;
-    if !ok {
-        bail!("Docker is not available");
-    }
+    require_docker()?;
     let mut rendered_env = env_values(env_file);
     rendered_env.insert("SOUNDMINI_TAG".to_string(), tag.to_string());
     let compose_file = render_compose_with(env_file, &rendered_env)?;

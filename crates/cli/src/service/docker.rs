@@ -1,6 +1,6 @@
 //! Calls of the Docker CLI.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::time::{Duration, Instant};
 
 pub(crate) fn docker(args: &[&str], capture: bool) -> Result<(bool, String)> {
@@ -39,10 +39,25 @@ fn docker_with_timeout(args: &[&str], capture: bool, seconds: u64) -> Result<std
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("docker {} timed out", args.join(" "));
+            bail!("docker {} timed out", args.join(" "));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Fail with a clear message when the Docker CLI or its daemon does not answer.
+pub(crate) fn require_docker() -> Result<()> {
+    if find_docker().is_none() {
+        bail!("docker was not found in PATH");
+    }
+    let (ok, _) = docker(&["info"], true)?;
+    if !ok {
+        if cfg!(unix) {
+            bail!("Docker is not available. Start the Docker service, or allow this user to use it: `sudo usermod -aG docker $USER`, then log in again.");
+        }
+        bail!("Docker is not available");
+    }
+    Ok(())
 }
 
 pub(crate) fn find_docker() -> Option<std::path::PathBuf> {

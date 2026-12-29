@@ -1,6 +1,7 @@
 //! Application configuration loaded from environment variables and `.env`.
 
 use anyhow::{bail, Result};
+use soundmini_platform::paths::expand_user;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -189,17 +190,6 @@ fn parse_float(name: &str, raw: Option<String>, default: f64, minimum: f64) -> R
         bail!("{name} must be >= {minimum}, got {value}");
     }
     Ok(value)
-}
-
-fn expand_user(path: &str) -> PathBuf {
-    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        return home.join(rest);
-    }
-    PathBuf::from(path)
 }
 
 impl Config {

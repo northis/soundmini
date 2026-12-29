@@ -1,9 +1,11 @@
 //! `soundmini init`: interactive and non-interactive configuration.
 
+use crate::console::read_plain_line;
 use crate::install::Mode;
 use crate::win;
 use anyhow::{bail, Result};
 use soundmini_platform::dpapi;
+use soundmini_platform::paths::expand_user;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -93,16 +95,17 @@ pub fn write_env_file(path: &Path, map: &BTreeMap<String, String>) -> Result<()>
             text.push_str(&format!("{key}={value}\n"));
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     soundmini_platform::paths::write_text_atomic(path, &text)?;
     Ok(())
 }
 
 /// Encrypt a plaintext secret for storage in .env. `mode` picks the DPAPI scope.
+/// Linux has no DPAPI: there the secret stays as it is, in a file with mode 0600.
 pub fn protect_secret(value: &str, mode: &Mode) -> Result<String> {
     if value.starts_with("dpapi:") {
+        return Ok(value.to_string());
+    }
+    if cfg!(not(windows)) {
         return Ok(value.to_string());
     }
     let secret = dpapi::protect_b64(value, matches!(mode, Mode::AllUsers))?;
@@ -142,16 +145,36 @@ fn import_cookies(map: &mut BTreeMap<String, String>, mode: &Mode) -> Result<()>
     import_cookies_from(map, mode, &path)
 }
 
-fn import_cookies_from(map: &mut BTreeMap<String, String>, mode: &Mode, path: &Path) -> Result<()> {
+pub(crate) fn import_cookies_from(
+    map: &mut BTreeMap<String, String>,
+    mode: &Mode,
+    path: &Path,
+) -> Result<()> {
     if !path.is_file() {
         bail!("cookies file not found: {}", path.display());
     }
     let text = std::fs::read_to_string(path)?;
+    if cfg!(not(windows)) {
+        return store_cookies_file(map, &text, &own_cookies_file()?);
+    }
     let bundle = protect_secret(&text, mode)?;
     // One source of truth: the bundle wins over a leftover path.
     map.remove("YTDLP_COOKIES");
     map.remove("YTDLP_COOKIES_BUNDLE");
     map.insert("YTDLP_COOKIES_BUNDLE".into(), bundle);
+    Ok(())
+}
+
+/// The copy of the cookies on Linux: without DPAPI the text has many lines, and
+/// `.env` cannot hold it.
+fn own_cookies_file() -> Result<PathBuf> {
+    Ok(crate::service::compose::compose_dir()?.join("cookies.txt"))
+}
+
+fn store_cookies_file(map: &mut BTreeMap<String, String>, text: &str, file: &Path) -> Result<()> {
+    soundmini_platform::paths::write_text_atomic(file, text)?;
+    map.remove("YTDLP_COOKIES_BUNDLE");
+    map.insert("YTDLP_COOKIES".into(), file.to_string_lossy().to_string());
     Ok(())
 }
 
@@ -163,7 +186,7 @@ fn ask(prompt: &str, default: &str) -> Result<String> {
     }
     use std::io::Write;
     std::io::stdout().flush()?;
-    let line = win::read_plain_line()?;
+    let line = read_plain_line()?;
     let line = line.trim().to_string();
     Ok(if line.is_empty() {
         default.to_string()
@@ -185,7 +208,7 @@ fn yes(prompt: &str) -> Result<bool> {
     print!("{prompt} [Y/n]: ");
     use std::io::Write;
     std::io::stdout().flush()?;
-    let line = win::read_plain_line()?;
+    let line = read_plain_line()?;
     let line = line.trim().to_lowercase();
     Ok(line.is_empty() || line == "y" || line == "yes" || line == "д" || line == "да")
 }
@@ -392,16 +415,7 @@ fn prompt_for(key: &str, map: &mut BTreeMap<String, String>, mode: &Mode) -> Res
 
 pub fn resolve_abs(value: &str) -> Result<PathBuf> {
     let trimmed = value.trim().trim_matches('"');
-    let expanded = if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-    {
-        std::env::var_os("USERPROFILE")
-            .map(|h| PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(trimmed))
-    } else {
-        PathBuf::from(trimmed)
-    };
+    let expanded = expand_user(trimmed);
     if expanded.is_absolute() {
         Ok(expanded)
     } else {
@@ -508,6 +522,10 @@ fn unset_key(key: &str, map: &mut BTreeMap<String, String>) -> Result<()> {
     }
     if actual == "YTDLP_COOKIES" {
         map.remove("YTDLP_COOKIES_BUNDLE");
+        if cfg!(not(windows)) {
+            // Our copy, not the file of the user. It may not exist.
+            let _ = std::fs::remove_file(own_cookies_file()?);
+        }
     }
     Ok(())
 }
@@ -596,6 +614,7 @@ fn offer_start(env_file: &Path, yes: bool) -> Result<()> {
 }
 
 /// Resolve the config path: explicit --env-file, then the installed config, then next to the exe.
+/// On Linux the installed config is always in the settings folder.
 pub fn resolve_env_file(explicit: Option<&Path>) -> PathBuf {
     if let Some(path) = explicit {
         return path.to_path_buf();
@@ -619,11 +638,29 @@ pub fn resolve_env_file(explicit: Option<&Path>) -> PathBuf {
         }
     }
     #[cfg(not(windows))]
-    {
-        let cwd = std::env::current_dir().unwrap_or_default().join(".env");
-        if cwd.is_file() {
-            return cwd;
-        }
+    if let Ok(dir) = crate::service::compose::compose_dir() {
+        return dir.join(".env");
     }
     crate::install::default_env_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Catches: a cookies text written into `.env`, where only its first line is read.
+    #[test]
+    fn cookies_go_into_their_own_file_and_env_keeps_the_path() {
+        let dir = std::env::temp_dir().join(format!("soundmini-cookies-{}", std::process::id()));
+        let file = dir.join("cookies.txt");
+        let mut map = BTreeMap::from([("YTDLP_COOKIES_BUNDLE".to_string(), "old".to_string())]);
+        store_cookies_file(&mut map, "# Netscape\nline two\n", &file).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "# Netscape\nline two\n"
+        );
+        assert_eq!(map["YTDLP_COOKIES"], file.to_string_lossy());
+        assert!(!map.contains_key("YTDLP_COOKIES_BUNDLE"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

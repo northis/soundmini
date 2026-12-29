@@ -56,6 +56,7 @@ cargo test --workspace
 - Write all log and console messages in English, also in localized programs. For
   system errors use `soundmini_platform::os_error::english`.
 - Never log tokens or cookies, and never store them as plain text on a client.
+  One exception: the host utility on Linux keeps them in files with mode `0600`.
 
 ## API Contract
 

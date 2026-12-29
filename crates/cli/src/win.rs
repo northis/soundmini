@@ -1,5 +1,6 @@
 //! Windows integration of the utility: PATH, console input, UAC.
 
+use crate::console::read_plain_line;
 use anyhow::{bail, Result};
 use soundmini_platform::registry::{self, Root};
 use soundmini_platform::wide;
@@ -221,13 +222,4 @@ pub fn read_secret_line() -> Result<String> {
     unsafe { SetConsoleMode(handle, mode) };
     println!();
     Ok(line)
-}
-
-pub fn read_plain_line() -> Result<String> {
-    let mut line = String::new();
-    let n = std::io::stdin().read_line(&mut line)?;
-    if n == 0 {
-        return Ok(String::new());
-    }
-    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }

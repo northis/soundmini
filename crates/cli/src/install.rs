@@ -4,7 +4,7 @@ use crate::win;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use soundmini_platform::os_error::english;
-use soundmini_platform::paths::{canonical_path, write_text_atomic};
+use soundmini_platform::paths::{canonical_path, expand_user, write_text_atomic};
 use soundmini_platform::registry::{self, Root};
 use soundmini_platform::shell::{self, Shortcut};
 use std::path::{Path, PathBuf};
@@ -304,16 +304,7 @@ pub fn ensure_config_dirs(env_file: &Path) -> Result<Vec<PathBuf>> {
             if value.is_empty() {
                 continue;
             }
-            let expanded = if let Some(rest) = value
-                .strip_prefix("~/")
-                .or_else(|| value.strip_prefix("~\\"))
-            {
-                std::env::var_os("USERPROFILE")
-                    .map(|h| PathBuf::from(h).join(rest))
-                    .unwrap_or_else(|| PathBuf::from(value))
-            } else {
-                PathBuf::from(value)
-            };
+            let expanded = expand_user(value);
             if !expanded.is_absolute() {
                 continue;
             }

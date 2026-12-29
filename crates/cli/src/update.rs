@@ -6,7 +6,7 @@ use crate::doctor::verify_install;
 use crate::release::latest_release;
 use crate::service::compose::{compose_dir, compose_path, env_values, render_compose_with};
 use crate::service::container::{container_running, read_config, restore_previous, run_container};
-use crate::service::docker::{docker, find_docker};
+use crate::service::docker::require_docker;
 use anyhow::{bail, Result};
 use soundmini_platform::exe_swap::{new_next_to, remove_old_exe, swap_exe};
 use soundmini_platform::os_error::english;
@@ -22,13 +22,7 @@ pub(crate) fn run_update(
 ) -> Result<()> {
     let config = read_config(env_file);
     let port = if port == 8765 { config.web_port } else { port };
-    if find_docker().is_none() {
-        bail!("docker was not found in PATH");
-    }
-    let (ok, _) = docker(&["info"], true)?;
-    if !ok {
-        bail!("Docker is not available");
-    }
+    require_docker()?;
     let compose = compose_path()?;
     if rollback {
         if !compose.is_file() {
@@ -116,7 +110,7 @@ fn update_utility(tag: &str, asset_url: &str, quiet: bool) -> Result<bool> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("soundmini")
         .build()?;
-    let bytes = client.get(asset_url).send()?.bytes()?;
+    let bytes = client.get(asset_url).send()?.error_for_status()?.bytes()?;
     let cache_dir = compose_dir()?;
     std::fs::create_dir_all(&cache_dir)?;
     let download = cache_dir.join(format!("soundmini-{target_version}.exe"));
@@ -149,7 +143,11 @@ fn cleanup_downloads(dir: &Path) {
 /// Copy the downloaded exe next to the running one as `<exe>.new`.
 fn self_replace(download: &Path) -> Result<()> {
     let current = std::env::current_exe()?;
-    std::fs::copy(download, new_next_to(&current))?;
+    let new = new_next_to(&current);
+    std::fs::copy(download, &new)?;
+    // The swap copies the permissions, and a downloaded file is not executable.
+    #[cfg(unix)]
+    std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     Ok(())
 }
 
@@ -157,12 +155,13 @@ fn self_replace(download: &Path) -> Result<()> {
 /// binary has the fresh compose template and the port logic of this release.
 /// The old exe is renamed to `<exe>.old` and removed on the next start.
 fn hand_start_to_new_exe(env_file: &Path, tag: &str, quiet: bool) -> Result<()> {
+    // Before the swap: on Linux the path follows the renamed file to `<exe>.old`.
+    let current = std::env::current_exe()?;
     if !swap_in_new_exe() {
         // Nothing to swap (or the swap failed): run the container step here,
         // with this process's own template.
         return run_container(env_file, tag, read_config(env_file).web_port, quiet);
     }
-    let current = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(&current);
     cmd.arg("--env-file").arg(env_file);
     cmd.arg("start").arg("--tag").arg(tag);

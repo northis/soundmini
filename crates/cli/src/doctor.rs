@@ -88,6 +88,6 @@ pub(crate) fn verify_install(quiet: bool) {
             }
         }
     }
-    #[cfg(not(windows))]
-    let _ = quiet;
+    #[cfg(unix)]
+    crate::unix_install::verify(quiet);
 }

@@ -5,6 +5,7 @@ services:
     image: {{IMAGE}}:{{TAG}}
     container_name: soundmini
     restart: unless-stopped
+{{USER}}
 {{PORTS}}
     # The host .env is read by compose directly: no secret is written into this file.
     # The paths inside the container are fixed (the volumes below); everything else
@@ -17,6 +18,12 @@ services:
       SOUNDSAVE_HOST: 0.0.0.0
       # the listener inside the container is always 8765; the host port is SOUNDSAVE_PORT
       SOUNDSAVE_PORT: 8765
+      # env_file has these too; empty here, so that `docker inspect` does not show them.
+      # The Yandex token comes as a Docker secret, the others are for the host only.
+      YANDEX_TOKEN: ""
+      API_KEY: ""
+      DISCOGS_TOKEN: ""
+      YTDLP_COOKIES_BUNDLE: ""
       MUSIC_DIR: /music
       DATA_DIR: /app/data
       MAIN_PLAYLIST: "{{MAIN_PLAYLIST}}"

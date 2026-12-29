@@ -22,12 +22,15 @@ pub(crate) fn print_status() {
             style::warn("no (portable run)")
         ),
     }
-    #[cfg(not(windows))]
-    println!(
-        "{} {}",
-        style::heading("Installed:"),
-        style::warn("portable run (install/uninstall are Windows-only)")
-    );
+    #[cfg(unix)]
+    match crate::unix_install::installed_exe() {
+        Some(exe) => println!("{} {}", style::heading("Installed:"), exe.display()),
+        None => println!(
+            "{} {}",
+            style::heading("Installed:"),
+            style::warn("no (portable run)")
+        ),
+    }
     for (tool, ok) in tool_status() {
         let value = if ok {
             style::ok("available")
