@@ -4,13 +4,15 @@ import android.util.Log
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalTime
-import java.time.temporal.ChronoUnit
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Main events, one file a day, in English. Never write a token or a callback link. */
 object EventLog {
     private const val KEEP_DAYS = 7L
+    private val TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
     private val writer = Executors.newSingleThreadExecutor()
 
     @Volatile
@@ -26,7 +28,7 @@ object EventLog {
 
     fun write(message: String) {
         val day = LocalDate.now()
-        val time = LocalTime.now().truncatedTo(ChronoUnit.SECONDS)
+        val time = LocalTime.now().format(TIME)
         Log.i("soundmini", message)
         val dir = dir ?: return
         writer.execute {

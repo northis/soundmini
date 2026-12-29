@@ -1,7 +1,8 @@
 # Android and Kotlin Rules
 
-Read [the common rules](../AGENTS.md) first. The client is at stage 0 of
-[the plan](../docs/android-client-plan.md): a trial app without the final UI.
+Read [the common rules](../AGENTS.md) first. The client follows
+[the plan](../docs/android-client-plan.md): the UI is ready, the signed release and
+the update are not.
 
 Build with JDK 17 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`). Run this in
 `android/` before you report a change as done:

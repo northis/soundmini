@@ -1,7 +1,10 @@
 package io.github.northis.soundmini.settings
 
 import android.content.SharedPreferences
+import io.github.northis.soundmini.library.SortBy
 import io.github.northis.soundmini.player.Repeat
+
+enum class Theme { SYSTEM, LIGHT, DARK }
 
 /** Everything the app remembers, except the token. */
 class Settings(private val store: SharedPreferences) {
@@ -23,9 +26,27 @@ class Settings(private val store: SharedPreferences) {
         get() = Repeat.entries.find { it.name == store.getString("repeat", null) } ?: Repeat.OFF
         set(value) = store.edit().putString("repeat", value.name).apply()
 
-    /** Id of the playlist that played last, or null. */
-    val playlist: Long?
+    var sortBy: SortBy
+        get() = SortBy.entries.find { it.name == store.getString("sort", null) } ?: SortBy.NUMBER
+        set(value) = store.edit().putString("sort", value.name).apply()
+
+    var descending: Boolean
+        get() = store.getBoolean("descending", false)
+        set(value) = store.edit().putBoolean("descending", value).apply()
+
+    var theme: Theme
+        get() = Theme.entries.find { it.name == store.getString("theme", null) } ?: Theme.SYSTEM
+        set(value) = store.edit().putString("theme", value.name).apply()
+
+    /** Code of the language, or null for that of the system. */
+    var language: String?
+        get() = store.getString("language", null)
+        set(value) = store.edit().putString("language", value).apply()
+
+    /** Id of the playlist to go on with, or null. */
+    var playlist: Long?
         get() = store.getLong("playlist", -1).takeIf { it >= 0 }
+        set(value) = store.edit().putLong("playlist", value ?: -1).apply()
 
     val cacheLimit: Long
         get() = store.getLong("cache_limit_mb", 2048) * 1024 * 1024
@@ -37,7 +58,6 @@ class Settings(private val store: SharedPreferences) {
     }
 
     fun savePosition(playlist: Long, position: Position) = store.edit()
-        .putLong("playlist", playlist)
         .putString("position:$playlist", "${position.track}:${position.ms}")
         .apply()
 }

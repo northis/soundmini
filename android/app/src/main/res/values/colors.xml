@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The palette of crates/desktop/src/theme.rs. -->
+<resources>
+    <color name="bg">#F4F4F5</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="panel2">#FAFAFA</color>
+    <color name="text">#18181B</color>
+    <color name="muted">#71717A</color>
+    <color name="border">#D4D4D8</color>
+    <color name="border_soft">#E4E4E7</color>
+    <color name="accent">#7C3AED</color>
+    <color name="accent_soft">#1A7C3AED</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="track">#E4E4E7</color>
+    <color name="danger">#B91C1C</color>
+</resources>

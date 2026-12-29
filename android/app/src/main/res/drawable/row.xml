@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="?android:attr/colorControlHighlight">
+    <item android:id="@android:id/mask">
+        <color android:color="#FFFFFFFF" />
+    </item>
+    <item>
+        <selector>
+            <item android:drawable="@color/accent_soft" android:state_activated="true" />
+        </selector>
+    </item>
+</ripple>

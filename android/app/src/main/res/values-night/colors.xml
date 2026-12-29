@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#18181B</color>
+    <color name="panel">#202024</color>
+    <color name="panel2">#1C1C20</color>
+    <color name="text">#E7E7EA</color>
+    <color name="muted">#9A9AA3</color>
+    <color name="border">#303036</color>
+    <color name="border_soft">#27272C</color>
+    <color name="accent">#A78BFA</color>
+    <color name="accent_soft">#1FA78BFA</color>
+    <color name="on_accent">#18181B</color>
+    <color name="track">#303036</color>
+    <color name="danger">#F87171</color>
+</resources>

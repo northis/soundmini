@@ -28,6 +28,8 @@ android {
     }
     lint {
         warningsAsErrors = true
+        // There is no bundle: the APK has all languages.
+        disable += "AppBundleLocaleChanges"
         // The first release targets 36, see docs/android-client-plan.md.
         disable += setOf("OldTargetApi", "GradleDependency", "AndroidGradlePluginVersion")
     }

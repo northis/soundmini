@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -19,12 +20,16 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import io.github.northis.soundmini.App
+import io.github.northis.soundmini.R
 import io.github.northis.soundmini.api.Api
 import io.github.northis.soundmini.api.Track
 import io.github.northis.soundmini.api.UnauthorizedException
 import io.github.northis.soundmini.cache.NotNeededException
+import io.github.northis.soundmini.cover.Covers
+import io.github.northis.soundmini.library.sorted
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.settings.Position
+import io.github.northis.soundmini.settings.look
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -58,6 +63,10 @@ class PlaybackService : Service() {
     private var wanted = false
     private var pausedByFocus = false
     private var failures = 0
+
+    /** Text resource of the reason why the music stopped. */
+    private var error: Int? = null
+    private var cover: Bitmap? = null
     private var silentSince = 0L
 
     /** Grows with each new track, so that late results are dropped. */
@@ -69,6 +78,11 @@ class PlaybackService : Service() {
     private var prefetching = false
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun attachBaseContext(base: Context) {
+        val look = (base.applicationContext as App).settings.look()
+        super.attachBaseContext(base.createConfigurationContext(look))
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -88,12 +102,17 @@ class PlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         goForeground()
         when (intent?.action) {
-            ACTION_PLAY -> openPlaylist(intent.getLongExtra(EXTRA_PLAYLIST, 0), fromDisk = false)
+            ACTION_PLAY -> openPlaylist(
+                intent.getLongExtra(EXTRA_PLAYLIST, 0),
+                intent.getLongExtra(EXTRA_TRACK, -1).takeIf { it >= 0 },
+            )
             ACTION_RESUME -> resumeLast()
             ACTION_TOGGLE -> if (wanted) pause("button") else resumeLast()
-            ACTION_NEXT -> skip(1)
-            ACTION_PREVIOUS -> skip(-1)
+            ACTION_NEXT -> choose(1)
+            ACTION_PREVIOUS -> choose(-1)
+            ACTION_SEEK -> commands.onSeekTo(intent.getIntExtra(EXTRA_POSITION, 0).toLong())
             ACTION_MODE -> if (player != null) prefetch()
+            ACTION_LIST -> reorder()
         }
         // Nothing to do, for example a button of an old notification.
         if (queue == null && !wanted) stopSelf()
@@ -118,6 +137,7 @@ class PlaybackService : Service() {
         getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
         controls.release()
         wakeLock.release()
+        app.playback.value = app.playback.value?.copy(wanted = false, loading = false, active = false)
         super.onDestroy()
     }
 
@@ -126,49 +146,72 @@ class PlaybackService : Service() {
         if (queue != null) {
             resume()
         } else {
-            app.settings.playlist?.let { openPlaylist(it, fromDisk = true) }
+            app.settings.playlist?.let { openPlaylist(it) }
         }
     }
 
-    /** Play a playlist from the place where it stopped. */
-    private fun openPlaylist(id: Long, fromDisk: Boolean) {
+    /** Play [track] of a playlist, or go on where it stopped, moved by [step] tracks. */
+    private fun openPlaylist(id: Long, track: Long? = null, step: Int = 0) {
         savePosition()
         releasePlayer()
         queue = null
         playlist = id
+        app.settings.playlist = id
         api = app.api()
-        if (api != null && wantMusic()) loadTracks(id, fromDisk)
+        if (api != null && wantMusic()) loadTracks(track, step)
     }
 
-    private fun loadTracks(id: Long, fromDisk: Boolean) {
+    /** The screen saves the list before it starts the music. A headset can come without a list. */
+    private fun loadTracks(track: Long?, step: Int) {
+        val id = playlist
         val library = app.library(api ?: return)
         val current = ++request
-        controls.show(null, PlaybackState.STATE_BUFFERING, 0, null)
+        controls.show(null, PlaybackState.STATE_BUFFERING, 0, null, null)
         worker.execute {
-            val result = runCatching { library.savedTracks(id).takeIf { fromDisk } ?: library.tracks(id) }
+            val result = runCatching { library.savedTracks(id) ?: library.tracks(id) }
             main.post {
                 if (current != request) return@post
-                result.onSuccess { tracks ->
-                    EventLog.write("playlist $id: ${tracks.size} tracks")
-                    if (tracks.isEmpty()) {
-                        pause("empty playlist")
-                        return@post
-                    }
-                    val saved = app.settings.position(id)
-                    val opened = Queue(tracks, saved?.track)
-                    queue = opened
-                    start(saved?.takeIf { it.track == opened.current.id }?.ms ?: 0)
-                }.onFailure { failed("playlist $id", it) { loadTracks(id, fromDisk) } }
+                result.onSuccess { opened(it, track, step) }
+                    .onFailure { failed("playlist $id", it) { loadTracks(track, step) } }
             }
         }
     }
 
+    private fun opened(tracks: List<Track>, track: Long?, step: Int) {
+        EventLog.write("playlist $playlist: ${tracks.size} tracks")
+        if (tracks.isEmpty()) {
+            pause("empty playlist")
+            return
+        }
+        val saved = if (track == null) app.settings.position(playlist) else null
+        val opened = Queue(inOrder(tracks), track ?: saved?.track)
+        queue = opened
+        if (step != 0) skip(step) else start(saved?.takeIf { it.track == opened.current.id }?.ms ?: 0)
+    }
+
+    private fun inOrder(tracks: List<Track>) = sorted(tracks, app.settings.sortBy, app.settings.descending)
+
+    /** The list got another order or other tracks. The current track goes on. */
+    private fun reorder() {
+        val id = playlist
+        val library = app.library(api ?: return)
+        worker.execute {
+            val tracks = library.savedTracks(id) ?: return@execute
+            main.post {
+                val current = queue?.current?.id
+                if (id != playlist || tracks.none { it.id == current }) return@post
+                queue = Queue(inOrder(tracks), current)
+                if (player != null) prefetch()
+            }
+        }
+    }
     /** Play the current track from [position] ms, from the cache or after its download. */
     private fun start(position: Int = 0) {
         val track = queue?.current ?: return
         val current = ++request
         releasePlayer()
         needed = listOf(track)
+        loadCover(track)
         app.settings.savePosition(playlist, Position(track.id, position))
         publish()
         worker.execute {
@@ -204,6 +247,7 @@ class PlaybackService : Service() {
         player = next
         failures = 0
         silentSince = 0
+        error = null
         EventLog.write("track ${track.id}: ready, ${next.duration / 1000} s")
         if (position > 0) next.seekTo(position)
         if (wanted) next.start()
@@ -227,7 +271,7 @@ class PlaybackService : Service() {
     private fun broken(track: Track, reason: String) {
         EventLog.write("track ${track.id}: does not play: $reason")
         val tracks = queue?.tracks?.size ?: 0
-        if (++failures >= tracks.coerceAtMost(MAX_BROKEN)) pause("tracks do not play") else skip(1)
+        if (++failures >= tracks.coerceAtMost(MAX_BROKEN)) stop("tracks do not play", R.string.track_broken) else skip(1)
     }
 
     /** Download the track that will play after the current one. */
@@ -248,6 +292,8 @@ class PlaybackService : Service() {
             result.onFailure { EventLog.write("track ${track.id}: prefetch failed: $it") }
             main.post {
                 prefetching = false
+                // The list shows what is on the disk.
+                app.playback.value = app.playback.value
                 // The user chose another track or mode meanwhile.
                 if (track !in needed && player != null) prefetch()
             }
@@ -267,11 +313,21 @@ class PlaybackService : Service() {
         if (silentSince == 0L) silentSince = now
         val delay = if (error is UnauthorizedException) null else retryDelay(++failures, now - silentSince)
         if (delay == null || !wanted) {
-            pause("nothing to play")
+            val reason = if (error is UnauthorizedException) R.string.login_expired else R.string.track_failed
+            stop("nothing to play", reason)
             return
         }
         val current = request
         main.postDelayed({ if (current == request && wanted) again() }, delay)
+    }
+
+    /** The user asks for another track: play it also after a pause. */
+    private fun choose(step: Int) {
+        if (queue == null) {
+            app.settings.playlist?.let { openPlaylist(it, step = step) }
+        } else if (wantMusic()) {
+            skip(step)
+        }
     }
 
     private fun skip(step: Int) {
@@ -306,6 +362,7 @@ class PlaybackService : Service() {
         }
         wanted = true
         pausedByFocus = false
+        error = null
         silentSince = 0
         failures = 0
         main.removeCallbacks(stopIdle)
@@ -313,6 +370,11 @@ class PlaybackService : Service() {
         main.postDelayed(tick, TICK)
         wakeLock.acquire()
         return true
+    }
+
+    private fun stop(reason: String, text: Int) {
+        error = text
+        pause(reason)
     }
 
     private fun pause(reason: String) {
@@ -373,12 +435,16 @@ class PlaybackService : Service() {
         override fun onPlay() = resumeLast()
         override fun onPause() = pause("media button")
         override fun onStop() = pause("stop")
-        override fun onSkipToNext() = skip(1)
-        override fun onSkipToPrevious() = skip(-1)
+        override fun onSkipToNext() = choose(1)
+        override fun onSkipToPrevious() = choose(-1)
         override fun onSeekTo(pos: Long) {
-            player?.seekTo(pos, MediaPlayer.SEEK_CLOSEST)
-            savePosition()
-            publish()
+            val track = queue?.current ?: return
+            val player = player
+            if (player != null) {
+                player.seekTo(pos, MediaPlayer.SEEK_CLOSEST)
+            }
+            app.settings.savePosition(playlist, Position(track.id, pos.toInt()))
+            if (player == null && wanted) start(pos.toInt()) else publish(pos.toInt())
         }
     }
 
@@ -387,16 +453,45 @@ class PlaybackService : Service() {
         player = null
     }
 
-    private fun publish() {
+    private fun loadCover(track: Track) {
+        cover = null
+        track.coverUrl?.let { url ->
+            app.covers.load(url, Covers.Size.FULL) {
+                if (queue?.current?.id == track.id) {
+                    cover = it
+                    publish()
+                }
+            }
+        }
+    }
+
+    /** Show the state in the system and on the screens. A seek is not over yet, so it gives its [position]. */
+    private fun publish(position: Int = player?.currentPosition ?: savedPosition()) {
         val state = when {
             !wanted -> PlaybackState.STATE_PAUSED
             player == null -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_PLAYING
         }
-        controls.show(queue?.current, state, player?.currentPosition ?: savedPosition(), player?.duration)
+        val track = queue?.current
+        val duration = player?.duration ?: track?.durationMs
+        controls.show(track, state, position, duration, cover)
         goForeground()
+        app.playback.value = if (track == null) {
+            app.playback.value?.copy(wanted = wanted, loading = false, error = error)
+        } else {
+            PlayerState(
+                playlist = playlist,
+                track = track,
+                position = position,
+                at = SystemClock.elapsedRealtime(),
+                duration = duration ?: 0,
+                wanted = wanted,
+                loading = wanted && player == null,
+                error = error,
+                active = true,
+            )
+        }
     }
-
     private fun goForeground() = startForeground(
         NOTIFICATION,
         controls.notification(queue?.current, wanted),
@@ -410,23 +505,42 @@ class PlaybackService : Service() {
         private const val ACTION_PLAY = "play"
         private const val ACTION_RESUME = "resume"
         private const val ACTION_MODE = "mode"
+        private const val ACTION_LIST = "list"
+        private const val ACTION_SEEK = "seek"
         private const val EXTRA_PLAYLIST = "playlist"
+        private const val EXTRA_TRACK = "track"
+        private const val EXTRA_POSITION = "position"
         private const val NOTIFICATION = 1
         private const val TICK = 10_000L
         private const val TICKS_IN_MINUTE = 6
         private const val IDLE_STOP = 10 * 60_000L
         private const val MAX_BROKEN = 5
 
-        /** Plays a playlist. Use it from a visible activity only. */
-        fun play(context: Context, playlist: Long): Intent = intent(context, ACTION_PLAY)
+        // Use these from a visible activity only: the system refuses a start from the background.
+
+        fun play(context: Context, playlist: Long, track: Long): Intent = intent(context, ACTION_PLAY)
             .putExtra(EXTRA_PLAYLIST, playlist)
+            .putExtra(EXTRA_TRACK, track)
 
         /** Goes on with the last playlist. */
         fun resume(context: Context): Intent = intent(context, ACTION_RESUME)
 
-        /** Tells the service that shuffle or repeat changed, so that it gets the right next track. */
+        fun toggle(context: Context): Intent = intent(context, ACTION_TOGGLE)
+
+        fun next(context: Context): Intent = intent(context, ACTION_NEXT)
+
+        fun previous(context: Context): Intent = intent(context, ACTION_PREVIOUS)
+
+        // Send the rest only to an active service, see PlayerState.active.
+
+        fun seek(context: Context, position: Int): Intent = intent(context, ACTION_SEEK)
+            .putExtra(EXTRA_POSITION, position)
+
+        /** Shuffle or repeat changed: another track can be the next one. */
         fun modeChanged(context: Context): Intent = intent(context, ACTION_MODE)
 
+        /** The saved list or its order changed. */
+        fun listChanged(context: Context): Intent = intent(context, ACTION_LIST)
         private fun intent(context: Context, action: String) =
             Intent(context, PlaybackService::class.java).setAction(action)
     }

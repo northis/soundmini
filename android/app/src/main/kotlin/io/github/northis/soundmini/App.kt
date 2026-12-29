@@ -2,13 +2,18 @@ package io.github.northis.soundmini
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.Intent
 import android.os.Build
 import io.github.northis.soundmini.api.Api
 import io.github.northis.soundmini.api.ServerAddress
 import io.github.northis.soundmini.cache.TrackCache
+import io.github.northis.soundmini.cover.Covers
 import io.github.northis.soundmini.library.Library
+import io.github.northis.soundmini.library.PlaylistSync
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.login.TokenStore
+import io.github.northis.soundmini.player.PlaybackService
+import io.github.northis.soundmini.player.PlayerState
 import io.github.northis.soundmini.settings.Settings
 
 /** Owns what the activity and the playback service share. */
@@ -17,14 +22,23 @@ class App : Application() {
     val settings by lazy { Settings(store) }
     val tokens by lazy { TokenStore(store) }
     val cache by lazy { TrackCache(noBackupFilesDir.resolve("cache")) }
+    val covers by lazy { Covers(noBackupFilesDir.resolve("covers"), ::api) }
+    val sync by lazy { PlaylistSync() }
 
+    /** What plays or can go on. Null: there is nothing yet. */
+    val playback = Observed<PlayerState?>(null)
     /** Client of the saved server, or null without an address. */
-    fun api(token: () -> String? = tokens::load): Api? = ServerAddress.baseUrl(settings.address)?.let { Api(it, token) }
+    fun api(): Api? = api(tokens::load)
+
+    fun api(token: () -> String?): Api? = ServerAddress.baseUrl(settings.address)?.let { Api(it, token) }
 
     fun library(api: Api) = Library(api, libraryDir)
 
     /** Forget the login and the lists of the server. The music stays in the cache. */
     fun forgetServer() {
+        playback.value = null
+        sync.state.value = null
+        stopService(Intent(this, PlaybackService::class.java))
         tokens.clear()
         libraryDir.deleteRecursively()
     }

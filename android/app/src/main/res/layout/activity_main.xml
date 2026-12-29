@@ -3,63 +3,149 @@
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:orientation="vertical">
 
-    <TextView
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:gravity="center_vertical">
+
+        <TextView
+            android:id="@+id/playlist"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?android:attr/selectableItemBackground"
+            android:drawableEnd="@drawable/ic_down"
+            android:ellipsize="end"
+            android:gravity="center_vertical"
+            android:maxLines="1"
+            android:paddingStart="16dp"
+            android:paddingEnd="4dp"
+            android:text="@string/app_name"
+            android:textColor="@color/text"
+            android:textSize="17sp" />
+
+        <ImageButton
+            android:id="@+id/sync"
+            style="@style/Icon"
+            android:contentDescription="@string/sync"
+            android:visibility="gone"
+            android:src="@drawable/ic_sync" />
+
+        <ImageButton
+            android:id="@+id/refresh"
+            style="@style/Icon"
+            android:contentDescription="@string/refresh"
+            android:src="@drawable/ic_refresh" />
+
+        <ImageButton
+            android:id="@+id/sort"
+            style="@style/Icon"
+            android:contentDescription="@string/sort"
+            android:src="@drawable/ic_sort" />
+
+        <ImageButton
+            android:id="@+id/theme"
+            style="@style/Icon"
+            android:contentDescription="@string/theme_dark"
+            android:src="@drawable/ic_moon" />
+
+        <ImageButton
+            android:id="@+id/settings"
+            style="@style/Icon"
+            android:contentDescription="@string/settings"
+            android:src="@drawable/ic_settings" />
+    </LinearLayout>
+
+    <View style="@style/Divider" />
+
+    <LinearLayout
+        android:id="@+id/banner"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:labelFor="@+id/address"
-        android:text="@string/server_address" />
+        android:background="@color/panel2"
+        android:gravity="center_vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="0dp"
+        android:visibility="gone">
 
-    <EditText
-        android:id="@id/address"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:importantForAutofill="no"
-        android:inputType="textUri"
-        android:minHeight="48dp" />
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:paddingVertical="8dp">
 
-    <Button
-        android:id="@+id/connect"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/connect" />
+            <TextView
+                android:id="@+id/banner_text"
+                style="@style/Details"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:maxLines="3" />
 
-    <Button
-        android:id="@+id/background"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/allow_background" />
+            <ProgressBar
+                android:id="@+id/banner_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="4dp"
+                android:progressBackgroundTint="@color/muted" />
+        </LinearLayout>
 
-    <CheckBox
-        android:id="@+id/shuffle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="48dp"
-        android:text="@string/shuffle" />
+        <ImageButton
+            android:id="@+id/banner_close"
+            style="@style/Icon"
+            android:contentDescription="@string/hide"
+            android:src="@drawable/ic_close" />
+    </LinearLayout>
 
-    <Button
-        android:id="@+id/repeat"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
-
-    <Button
-        android:id="@+id/log_out"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="@string/log_out" />
-
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:accessibilityLiveRegion="polite"
-        android:paddingVertical="8dp" />
-
-    <ListView
-        android:id="@+id/playlists"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:background="@color/bg">
+
+        <ListView
+            android:id="@+id/tracks"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:divider="@color/border_soft"
+            android:dividerHeight="1dp"
+            android:fastScrollEnabled="true"
+            android:listSelector="@android:color/transparent"
+            android:scrollbars="none" />
+
+        <LinearLayout
+            android:id="@+id/empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <TextView
+                android:id="@+id/empty_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:accessibilityLiveRegion="polite"
+                android:gravity="center"
+                android:text="@string/loading"
+                android:textColor="@color/muted"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/retry"
+                style="@style/Secondary"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:text="@string/retry"
+                android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <include layout="@layout/player_bar" />
 </LinearLayout>

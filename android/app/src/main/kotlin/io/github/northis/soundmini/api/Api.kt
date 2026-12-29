@@ -23,6 +23,13 @@ class Api(private val baseUrl: String, private val token: () -> String?) {
     /** JSON for [parseTracks]. */
     fun tracks(playlistId: Long): String = text("/api/playlists/$playlistId/tracks")
 
+    fun cover(coverUrl: String): ByteArray = open(coverUrl) { it.inputStream.readBytes() }
+
+    /** Ask the server to load the new tracks of a playlist. */
+    fun startSync(playlistId: Long): SyncJob = parseSync(text("/api/playlists/$playlistId/sync", "POST"))
+
+    fun syncStatus(playlistId: Long): SyncJob = parseSync(text("/api/playlists/$playlistId/sync"))
+
     /** Write the whole track to [target]. [checkpoint] can stop it with an exception. */
     fun downloadAudio(audioUrl: String, target: File, checkpoint: () -> Unit) {
         val separator = if ('?' in audioUrl) '&' else '?'
@@ -46,13 +53,17 @@ class Api(private val baseUrl: String, private val token: () -> String?) {
         }
     }
 
-    private fun text(path: String): String = open(path) { it.inputStream.bufferedReader().readText() }
+    private fun text(path: String, method: String = "GET"): String =
+        open(path, method) { it.inputStream.bufferedReader().readText() }
 
-    private fun <T> open(path: String, read: (HttpURLConnection) -> T): T {
+    private fun <T> open(path: String, method: String = "GET", read: (HttpURLConnection) -> T): T {
         // A path from the server must not lead the token to another host.
         if (!path.startsWith("/")) throw ServerException("unexpected path")
         val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
         try {
+            connection.requestMethod = method
+            // The server takes a write only with this header.
+            if (method != "GET") connection.setRequestProperty("X-Soundsave-Request", "1")
             connection.connectTimeout = 10_000
             connection.readTimeout = 30_000
             connection.instanceFollowRedirects = false
@@ -64,12 +75,17 @@ class Api(private val baseUrl: String, private val token: () -> String?) {
                 token()?.let { connection.setRequestProperty("Cookie", "CF_Authorization=$it") }
             }
             return when (val code = connection.responseCode) {
-                HttpURLConnection.HTTP_OK -> read(connection)
+                HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_ACCEPTED -> read(connection)
                 HttpURLConnection.HTTP_UNAUTHORIZED -> throw UnauthorizedException()
-                else -> throw ServerException("HTTP $code")
+                else -> throw ServerException(refusal(connection, code))
             }
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun refusal(connection: HttpURLConnection, code: Int): String {
+        val body = connection.errorStream?.bufferedReader()?.readText().orEmpty()
+        return listOfNotNull("HTTP $code", parseDetail(body)).joinToString(": ")
     }
 }

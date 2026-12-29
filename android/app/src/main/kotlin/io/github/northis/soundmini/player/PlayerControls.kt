@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -31,10 +32,12 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
     }
 
     /** Show the state. [state] is a constant of [PlaybackState]. */
-    fun show(track: Track?, state: Int, position: Int, duration: Int?) {
+    fun show(track: Track?, state: Int, position: Int, duration: Int?, cover: Bitmap?) {
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title(track))
             .putString(MediaMetadata.METADATA_KEY_ARTIST, track?.artist)
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, track?.album)
+            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cover)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, duration?.toLong() ?: -1)
             .build()
         val speed = if (state == PlaybackState.STATE_PLAYING) 1f else 0f
@@ -49,9 +52,9 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
 
     fun notification(track: Track?, wanted: Boolean): Notification {
         val toggle = if (wanted) {
-            action(android.R.drawable.ic_media_pause, R.string.pause, PlaybackService.ACTION_TOGGLE)
+            action(R.drawable.ic_pause, R.string.pause, PlaybackService.ACTION_TOGGLE)
         } else {
-            action(android.R.drawable.ic_media_play, R.string.play, PlaybackService.ACTION_TOGGLE)
+            action(R.drawable.ic_play, R.string.play, PlaybackService.ACTION_TOGGLE)
         }
         val open = Intent(context, MainActivity::class.java)
         val style = Notification.MediaStyle()
@@ -63,9 +66,9 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
             .setContentText(track?.artist)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(action(android.R.drawable.ic_media_previous, R.string.previous, PlaybackService.ACTION_PREVIOUS))
+            .addAction(action(R.drawable.ic_previous, R.string.previous, PlaybackService.ACTION_PREVIOUS))
             .addAction(toggle)
-            .addAction(action(android.R.drawable.ic_media_next, R.string.next, PlaybackService.ACTION_NEXT))
+            .addAction(action(R.drawable.ic_next, R.string.next, PlaybackService.ACTION_NEXT))
             .setStyle(style)
             .build()
     }
