@@ -34,6 +34,7 @@ import io.github.northis.soundmini.settings.SettingsActivity
 import io.github.northis.soundmini.settings.Theme
 import io.github.northis.soundmini.settings.background
 import io.github.northis.soundmini.settings.explainBackground
+import io.github.northis.soundmini.update.UpdateNotice
 import io.github.northis.soundmini.update.UpdateState
 import io.github.northis.soundmini.update.Updater
 import io.github.northis.soundmini.update.describe
@@ -126,6 +127,7 @@ class MainActivity : Screen() {
         app.sync.state.observe(showSync)
         app.updater.state.observe(showUpdate)
         app.updater.checkIfDue()
+        UpdateNotice.opened(app)
     }
 
     override fun onStop() {

@@ -97,6 +97,7 @@
     <string name="update_check_failed">Не удалось проверить обновления. Нажмите, чтобы повторить.</string>
     <string name="update_download_failed">Не удалось скачать обновление. Нажмите, чтобы повторить.</string>
     <string name="update_install_failed">Не удалось установить обновление. Нажмите, чтобы повторить.</string>
+    <string name="updated_channel">Установленные обновления</string>
     <string name="updated">Установлена версия %1$s</string>
     <string name="updated_play">Установлена версия %1$s. Нажмите, чтобы продолжить музыку.</string>
 </resources>

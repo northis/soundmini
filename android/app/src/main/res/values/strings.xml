@@ -101,6 +101,7 @@
     <string name="update_check_failed">Cannot check for updates. Press to try again.</string>
     <string name="update_download_failed">Cannot download the update. Press to try again.</string>
     <string name="update_install_failed">Cannot install the update. Press to try again.</string>
+    <string name="updated_channel">Installed updates</string>
     <string name="updated">Updated to version %1$s</string>
     <string name="updated_play">Updated to version %1$s. Press to go on with the music.</string>
 </resources>
