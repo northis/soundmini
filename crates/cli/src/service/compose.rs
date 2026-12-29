@@ -25,10 +25,6 @@ pub(crate) fn compose_dir() -> Result<PathBuf> {
     Ok(local.join("Soundmini"))
 }
 
-pub(crate) fn compose_path() -> Result<PathBuf> {
-    Ok(compose_dir()?.join("docker-compose.yml"))
-}
-
 pub(crate) fn image() -> String {
     let image = std::env::var("SOUNDMINI_IMAGE")
         .ok()

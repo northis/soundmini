@@ -291,7 +291,9 @@ Menu shortcuts; `install --allusers` uses the machine PATH and
 container with the settings from `.env`. The rendered compose file in
 `%LOCALAPPDATA%\Soundmini` or `~/.config/soundmini` holds no secrets; the token reaches the container as
 a Docker secret. `update` downloads the latest version, replaces itself
-and recreates the container from the image for that tag. `SOUNDSAVE_BIND_ADDR`
+and recreates the container from the image for that tag. `update --rollback`
+returns the container, not the utility, to the previous image until the next
+`start` or `update`. `SOUNDSAVE_BIND_ADDR`
 and `SOUNDSAVE_PORT` from `.env` set the host interface and port; `SOUNDMINI_IMAGE`
 and `SOUNDMINI_TAG` override the image and its tag.
 
