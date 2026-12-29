@@ -192,6 +192,7 @@ fn yt_available() -> bool {
 }
 
 async fn download_yt(
+    search: &soundmini_ytmusic::YtSearch,
     track: &Track,
     destination: &Path,
     min_score: f64,
@@ -210,11 +211,8 @@ async fn download_yt(
     };
     let tolerance = duration_tolerance.max(query.duration_s.unwrap_or(0.0) * 0.02);
     let text = format!("{artist} - {}", track.title.clone().unwrap_or_default());
-    let candidates = match tokio::task::spawn_blocking(move || {
-        soundmini_ytmusic::YtSearch::from_env().search(&text, 10)
-    })
-    .await
-    {
+    let finder = search.clone();
+    let candidates = match tokio::task::spawn_blocking(move || finder.search(&text, 10)).await {
         Ok(Ok(c)) => c,
         _ => return None,
     };
@@ -231,8 +229,9 @@ async fn download_yt(
     let work = destination.join(format!(".soundmini-{}-yt", track.id));
     let _ = std::fs::remove_dir_all(&work);
     let work_clone = work.clone();
+    let downloader = search.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        soundmini_ytmusic::YtSearch::from_env().download_track(&video_id, &work_clone, "audio")
+        downloader.download_track(&video_id, &work_clone, "audio")
     })
     .await;
     match outcome {
@@ -486,6 +485,7 @@ pub async fn run_sync(
                     info.codec
                 );
                 temporary = download_yt(
+                    &config.yt_search(),
                     track,
                     &target_dir,
                     config.min_score,

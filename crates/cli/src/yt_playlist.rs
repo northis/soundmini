@@ -7,12 +7,16 @@ use soundmini_core::ytmusic::{which, YtSearch};
 use soundmini_platform::os_error::english;
 use std::path::{Path, PathBuf};
 
-pub(crate) async fn download(url: String, format: String, out: PathBuf) -> Result<()> {
+pub(crate) async fn download(
+    search: YtSearch,
+    url: String,
+    format: String,
+    out: PathBuf,
+) -> Result<()> {
     if which("yt-dlp").is_none() {
         bail!("yt-dlp is not on PATH");
     }
     let out = std::env::current_dir()?.join(out);
-    let search = YtSearch::from_env();
     let entries = search
         .playlist_entries(&url)
         .map_err(|e| anyhow::anyhow!(e))?;

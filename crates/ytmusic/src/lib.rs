@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use soundmini_platform::os_error::english;
-use soundmini_platform::{base64, dpapi};
+use soundmini_platform::paths::write_private;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,41 +14,25 @@ pub struct YtCandidate {
     pub duration_s: Option<f64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct YtSearch {
+    /// Path to a cookies file.
     pub cookies: Option<String>,
+    /// The text of a cookies file, already decrypted.
     pub cookies_bundle: Option<String>,
     pub cookies_from_browser: Option<String>,
 }
 
 impl YtSearch {
-    pub fn from_env() -> YtSearch {
-        let read = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
-        YtSearch {
-            cookies: read("YTDLP_COOKIES"),
-            cookies_bundle: read("YTDLP_COOKIES_BUNDLE"),
-            cookies_from_browser: read("YTDLP_COOKIES_FROM_BROWSER"),
-        }
-    }
-
     /// A temporary cookies file for the bundle, removed by the returned guard on drop.
     fn materialize_bundle(&self) -> Result<Option<BundleFile>, String> {
         let Some(bundle) = &self.cookies_bundle else {
             return Ok(None);
         };
-        let encoded = bundle.strip_prefix("dpapi:").unwrap_or(bundle);
-        let bytes = base64::decode(encoded).map_err(|e| format!("bad cookie bundle: {e}"))?;
-        let plain =
-            dpapi::unprotect(&bytes).map_err(|e| format!("cannot decrypt cookie bundle: {e}"))?;
         let dir = std::env::temp_dir().join("soundmini");
         std::fs::create_dir_all(&dir).map_err(|e| english(&e))?;
         let path = dir.join(format!("cookies-{}.txt", std::process::id()));
-        std::fs::write(&path, plain).map_err(|e| english(&e))?;
+        write_private(&path, bundle).map_err(|e| english(&e))?;
         let _ = restrict_to_current_user(&path);
         Ok(Some(BundleFile { path }))
     }
@@ -431,21 +415,22 @@ impl Drop for BundleFile {
 fn restrict_to_current_user(path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let user = std::env::var("USERNAME").map_err(|e| english(&e))?;
-    let status = std::process::Command::new("icacls")
+    let output = std::process::Command::new("icacls")
         .args([
             path.to_string_lossy().as_ref(),
             "/inheritance:r",
             "/grant:r",
-            &format!("{user}:R"),
+            // yt-dlp writes the cookies back at exit and fails when it cannot.
+            &format!("{user}:M"),
             "/grant:r",
             "SYSTEM:F",
             "/grant:r",
             "Administrators:F",
         ])
         .creation_flags(0x0800_0000)
-        .status()
+        .output()
         .map_err(|e| english(&e))?;
-    if !status.success() {
+    if !output.status.success() {
         return Err("icacls failed".into());
     }
     Ok(())
@@ -454,4 +439,26 @@ fn restrict_to_current_user(path: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 fn restrict_to_current_user(_path: &Path) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Catches: a file that yt-dlp cannot write back, which makes it fail at exit.
+    #[test]
+    fn the_cookies_text_becomes_a_writable_file_for_one_run() {
+        let search = YtSearch {
+            cookies: None,
+            cookies_bundle: Some("# Netscape\nrow\n".into()),
+            cookies_from_browser: None,
+        };
+        let (args, file) = search.cookie_args();
+        assert_eq!(args[0], "--cookies");
+        let path = PathBuf::from(&args[1]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Netscape\nrow\n");
+        std::fs::write(&path, "updated").unwrap();
+        drop(file);
+        assert!(!path.exists());
+    }
 }
