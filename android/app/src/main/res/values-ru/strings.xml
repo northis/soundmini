@@ -15,5 +15,11 @@
     <string name="no_browser">Нет браузера для входа.</string>
     <string name="login_waiting">Войдите в браузере.</string>
     <string name="login_needed">Нажмите «Подключить», чтобы войти.</string>
+    <string name="shuffle">Вперемешку</string>
+    <string name="repeat_off">Повтор: выключен</string>
+    <string name="repeat_all">Повтор: плейлист</string>
+    <string name="repeat_one">Повтор: трек</string>
+    <string name="log_out">Выйти</string>
+    <string name="logged_out">Вы вышли.</string>
     <string name="connected">Подключено. Выберите плейлист.</string>
 </resources>

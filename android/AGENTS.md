@@ -10,6 +10,13 @@ Build with JDK 17 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`). Run this in
 ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
 ```
 
+Start a playlist in a debug build without taps. The service is exported only there:
+
+```shell
+adb shell am start-foreground-service -n io.github.northis.soundmini.debug/io.github.northis.soundmini.player.PlaybackService -a play --el playlist 2
+adb shell cmd media_session dispatch pause
+```
+
 Read the log of a debug build from a connected phone:
 
 ```shell

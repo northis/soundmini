@@ -13,10 +13,10 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
-import io.github.northis.soundmini.api.Api
 import io.github.northis.soundmini.api.Playlist
 import io.github.northis.soundmini.api.ServerAddress
 import io.github.northis.soundmini.api.ServerException
@@ -24,10 +24,11 @@ import io.github.northis.soundmini.api.UnauthorizedException
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.login.tokenFromCallback
 import io.github.northis.soundmini.player.PlaybackService
+import io.github.northis.soundmini.player.Repeat
 import java.io.IOException
 import java.util.concurrent.Executors
 
-/** Trial screen of stage 0: connect, log in and start a playlist. */
+/** Trial screen of stages 0-2: connect, log in and start a playlist. Stage 3 replaces it. */
 class MainActivity : Activity() {
     private val app get() = application as App
     private val worker = Executors.newSingleThreadExecutor()
@@ -37,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var list: ListView
     private lateinit var background: Button
+    private lateinit var repeat: Button
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -45,14 +47,17 @@ class MainActivity : Activity() {
         status = findViewById(R.id.status)
         list = findViewById(R.id.playlists)
         background = findViewById(R.id.background)
+        repeat = findViewById(R.id.repeat)
         keepClearOfSystemBars(findViewById(R.id.root))
-        address.setText(app.settings.getString(ADDRESS, ""))
+        address.setText(app.settings.address)
         findViewById<Button>(R.id.connect).setOnClickListener { connect() }
+        findViewById<Button>(R.id.log_out).setOnClickListener { logOut() }
         background.setOnClickListener { askForBackground() }
         list.setOnItemClickListener { _, _, row, _ ->
             startForegroundService(PlaybackService.play(this, playlists[row].id))
         }
-        if (!takeCallback(intent) && address.text.isNotEmpty()) load(app.tokens.load(), openLogin = false)
+        setUpModes(findViewById(R.id.shuffle))
+        if (!takeCallback(intent) && app.settings.address.isNotEmpty()) load(openLogin = false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -67,44 +72,83 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        worker.shutdownNow()
+        worker.shutdown()
         super.onDestroy()
     }
 
+    private fun setUpModes(shuffle: CheckBox) {
+        shuffle.isChecked = app.settings.shuffle
+        shuffle.setOnCheckedChangeListener { _, checked ->
+            app.settings.shuffle = checked
+            startForegroundService(PlaybackService.modeChanged(this))
+        }
+        showRepeat()
+        repeat.setOnClickListener {
+            app.settings.repeat = Repeat.entries[(app.settings.repeat.ordinal + 1) % Repeat.entries.size]
+            showRepeat()
+            startForegroundService(PlaybackService.modeChanged(this))
+        }
+    }
+
+    private fun showRepeat() = repeat.setText(
+        when (app.settings.repeat) {
+            Repeat.OFF -> R.string.repeat_off
+            Repeat.ALL -> R.string.repeat_all
+            Repeat.ONE -> R.string.repeat_one
+        },
+    )
+
     private fun connect() {
         val typed = address.text.toString()
-        if (ServerAddress.baseUrl(typed) == null) {
+        val baseUrl = ServerAddress.baseUrl(typed)
+        if (baseUrl == null) {
             status.setText(R.string.address_empty)
             return
         }
-        // An old token may belong to another server.
-        if (typed != app.settings.getString(ADDRESS, null)) app.tokens.clear()
-        app.settings.edit().putString(ADDRESS, typed).apply()
-        load(app.tokens.load(), openLogin = true)
+        // The token and the lists belong to another server.
+        val changed = baseUrl != ServerAddress.baseUrl(app.settings.address)
+        app.settings.address = typed
+        if (changed) forgetServer()
+        load(openLogin = true)
     }
 
-    /** Fetch the playlists. A [token] that the server takes is saved. */
-    private fun load(token: String?, openLogin: Boolean) {
-        val baseUrl = ServerAddress.baseUrl(app.settings.getString(ADDRESS, "").orEmpty()) ?: return
+    private fun logOut() {
+        EventLog.write("login: logged out")
+        forgetServer()
+        show(emptyList())
+        status.setText(R.string.logged_out)
+    }
+
+    private fun forgetServer() {
+        stopService(Intent(this, PlaybackService::class.java))
+        worker.execute { app.forgetServer() }
+    }
+
+    /** Fetch the playlists. A [newToken] is saved when the server takes it. */
+    private fun load(newToken: String? = null, openLogin: Boolean) {
+        val api = (if (newToken == null) app.api() else app.api { newToken }) ?: return
         status.setText(R.string.loading)
         worker.execute {
             try {
-                val found = Api(baseUrl, token).playlists()
-                if (token != null) app.tokens.save(token)
+                val found = app.library(api).playlists()
+                if (newToken != null) app.tokens.save(newToken)
                 EventLog.write("library: ${found.size} playlists")
-                runOnUiThread { show(found) }
+                onScreen { show(found) }
             } catch (_: UnauthorizedException) {
                 EventLog.write("library: a login is needed")
-                runOnUiThread { needLogin(baseUrl, openLogin) }
+                app.tokens.clear()
+                onScreen { needLogin(openLogin) }
             } catch (error: ServerException) {
                 EventLog.write("library: ${error.message}")
-                runOnUiThread { status.setText(R.string.not_soundmini) }
+                onScreen { status.setText(R.string.not_soundmini) }
             } catch (error: IOException) {
                 EventLog.write("library: no connection: $error")
-                runOnUiThread { status.text = getString(R.string.no_connection, error.message) }
+                onScreen { status.text = getString(R.string.no_connection, error.message) }
             }
         }
     }
+
+    private fun onScreen(action: () -> Unit) = runOnUiThread { if (!isDestroyed) action() }
 
     private fun show(found: List<Playlist>) {
         playlists = found
@@ -113,13 +157,14 @@ class MainActivity : Activity() {
         list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)
     }
 
-    private fun needLogin(baseUrl: String, open: Boolean) {
+    private fun needLogin(open: Boolean) {
         if (!open) {
             status.setText(R.string.login_needed)
             return
         }
+        val baseUrl = ServerAddress.baseUrl(app.settings.address)
         // The token must not travel without HTTPS.
-        if (!baseUrl.startsWith("https://")) {
+        if (baseUrl?.startsWith("https://") != true) {
             status.setText(R.string.not_soundmini)
             return
         }
@@ -127,7 +172,7 @@ class MainActivity : Activity() {
         val tab = Intent(Intent.ACTION_VIEW, Uri.parse("$baseUrl/api/app-login"))
             .putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
         try {
-            app.settings.edit().putBoolean(LOGIN_STARTED, true).apply()
+            app.settings.loginStarted = true
             startActivity(tab)
             status.setText(R.string.login_waiting)
             EventLog.write("login: opened the browser")
@@ -141,12 +186,12 @@ class MainActivity : Activity() {
         val link = intent.data ?: return false
         intent.data = null
         val token = tokenFromCallback(link.toString())
-        if (token == null || !app.settings.getBoolean(LOGIN_STARTED, false)) {
+        if (token == null || !app.settings.loginStarted) {
             EventLog.write("login: ignored a callback")
             return false
         }
         EventLog.write("login: the browser returned a token")
-        app.settings.edit().remove(LOGIN_STARTED).apply()
+        app.settings.loginStarted = false
         load(token, openLogin = false)
         return true
     }
@@ -167,10 +212,5 @@ class MainActivity : Activity() {
             view.setPadding(padding + bars.left, padding + bars.top, padding + bars.right, padding + bars.bottom)
             WindowInsets.CONSUMED
         }
-    }
-
-    companion object {
-        const val ADDRESS = "address"
-        private const val LOGIN_STARTED = "login_started"
     }
 }

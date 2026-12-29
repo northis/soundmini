@@ -32,6 +32,24 @@
         android:layout_height="wrap_content"
         android:text="@string/allow_background" />
 
+    <CheckBox
+        android:id="@+id/shuffle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:text="@string/shuffle" />
+
+    <Button
+        android:id="@+id/repeat"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content" />
+
+    <Button
+        android:id="@+id/log_out"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/log_out" />
+
     <TextView
         android:id="@+id/status"
         android:layout_width="match_parent"

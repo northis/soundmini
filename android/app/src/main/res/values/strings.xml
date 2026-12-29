@@ -17,5 +17,11 @@
     <string name="no_browser">There is no browser to log in with.</string>
     <string name="login_waiting">Finish the login in the browser.</string>
     <string name="login_needed">Press Connect to log in.</string>
+    <string name="shuffle">Shuffle</string>
+    <string name="repeat_off">Repeat: off</string>
+    <string name="repeat_all">Repeat: playlist</string>
+    <string name="repeat_one">Repeat: track</string>
+    <string name="log_out">Log out</string>
+    <string name="logged_out">Logged out.</string>
     <string name="connected">Connected. Choose a playlist.</string>
 </resources>

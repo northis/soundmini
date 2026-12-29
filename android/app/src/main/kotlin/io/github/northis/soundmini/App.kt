@@ -3,13 +3,33 @@ package io.github.northis.soundmini
 import android.app.ActivityManager
 import android.app.Application
 import android.os.Build
+import io.github.northis.soundmini.api.Api
+import io.github.northis.soundmini.api.ServerAddress
+import io.github.northis.soundmini.cache.TrackCache
+import io.github.northis.soundmini.library.Library
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.login.TokenStore
+import io.github.northis.soundmini.settings.Settings
 
 /** Owns what the activity and the playback service share. */
 class App : Application() {
-    val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
-    val tokens by lazy { TokenStore(settings) }
+    private val store by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    val settings by lazy { Settings(store) }
+    val tokens by lazy { TokenStore(store) }
+    val cache by lazy { TrackCache(noBackupFilesDir.resolve("cache")) }
+
+    /** Client of the saved server, or null without an address. */
+    fun api(token: () -> String? = tokens::load): Api? = ServerAddress.baseUrl(settings.address)?.let { Api(it, token) }
+
+    fun library(api: Api) = Library(api, libraryDir)
+
+    /** Forget the login and the lists of the server. The music stays in the cache. */
+    fun forgetServer() {
+        tokens.clear()
+        libraryDir.deleteRecursively()
+    }
+
+    private val libraryDir get() = noBackupFilesDir.resolve("library")
 
     override fun onCreate() {
         super.onCreate()

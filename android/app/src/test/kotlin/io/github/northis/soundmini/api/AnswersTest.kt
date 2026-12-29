@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
-class LibraryTest {
+class AnswersTest {
     @Test
     fun `tracks of the server are read`() {
         val body = """{"tracks":[{"id":7,"title":"T","artist":"A","album":null,
