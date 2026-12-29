@@ -29,9 +29,9 @@ class PlayerActivity : Screen() {
         shuffle = findViewById(R.id.shuffle)
         repeat = findViewById(R.id.repeat)
         findViewById<View>(R.id.close).setOnClickListener { finish() }
-        findViewById<View>(R.id.play).setOnClickListener { send(PlaybackService.toggle(this)) }
-        findViewById<View>(R.id.next).setOnClickListener { send(PlaybackService.next(this)) }
-        findViewById<View>(R.id.previous).setOnClickListener { send(PlaybackService.previous(this)) }
+        findViewById<View>(R.id.play).setOnClickListener { send(PlaybackCommands.toggle(this)) }
+        findViewById<View>(R.id.next).setOnClickListener { send(PlaybackCommands.next(this)) }
+        findViewById<View>(R.id.previous).setOnClickListener { send(PlaybackCommands.previous(this)) }
         shuffle.setOnClickListener {
             app.settings.shuffle = !app.settings.shuffle
             modeChanged()
@@ -103,7 +103,7 @@ class PlayerActivity : Screen() {
     private fun seekTo(ms: Int) {
         val state = state ?: return
         if (state.active) {
-            send(PlaybackService.seek(this, ms))
+            send(PlaybackCommands.seek(this, ms))
         } else {
             // Play will start from here.
             app.settings.savePosition(state.playlist, Position(state.track.id, ms))
@@ -113,7 +113,7 @@ class PlayerActivity : Screen() {
 
     private fun modeChanged() {
         showModes()
-        if (state?.active == true) send(PlaybackService.modeChanged(this))
+        if (state?.active == true) send(PlaybackCommands.modeChanged(this))
     }
 
     private fun showModes() {

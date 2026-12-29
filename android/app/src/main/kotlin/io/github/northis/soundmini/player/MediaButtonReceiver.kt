@@ -15,7 +15,7 @@ class MediaButtonReceiver : BroadcastReceiver() {
         val key = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return
         if (key.action != KeyEvent.ACTION_DOWN || key.keyCode !in playKeys) return
         try {
-            context.startForegroundService(PlaybackService.resume(context))
+            context.startForegroundService(PlaybackCommands.resume(context))
         } catch (error: IllegalStateException) {
             EventLog.write("media button: the system refused the service: $error")
         }

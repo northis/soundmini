@@ -20,6 +20,7 @@ import io.github.northis.soundmini.library.choosePlaylist
 import io.github.northis.soundmini.library.sorted
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.login.LoginActivity
+import io.github.northis.soundmini.player.PlaybackCommands
 import io.github.northis.soundmini.player.PlaybackService
 import io.github.northis.soundmini.player.PlayerActivity
 import io.github.northis.soundmini.player.PlayerBar
@@ -133,7 +134,7 @@ class MainActivity : Screen() {
                     notice = null
                     showBanner()
                     show(found, playlist, tracks)
-                    if (app.playback.value.isFrom(playlist)) startService(PlaybackService.listChanged(this))
+                    if (app.playback.value.isFrom(playlist)) startService(PlaybackCommands.listChanged(this))
                 }.onFailure(::failed)
             }
         }
@@ -243,9 +244,9 @@ class MainActivity : Screen() {
         val state = app.playback.value
         when {
             state?.playlist != opened || state?.track?.id != track.id ->
-                startForegroundService(PlaybackService.play(this, opened ?: return, track.id))
+                startForegroundService(PlaybackCommands.play(this, opened ?: return, track.id))
             state.wanted -> startActivity(Intent(this, PlayerActivity::class.java))
-            else -> startForegroundService(PlaybackService.toggle(this))
+            else -> startForegroundService(PlaybackCommands.toggle(this))
         }
     }
 
@@ -285,7 +286,7 @@ class MainActivity : Screen() {
                 settings.sortBy = SortBy.entries[item.itemId]
             }
             adapter.tracks = inOrder(adapter.tracks)
-            if (app.playback.value.isFrom(opened)) startService(PlaybackService.listChanged(this))
+            if (app.playback.value.isFrom(opened)) startService(PlaybackCommands.listChanged(this))
             true
         }
         popup.show()

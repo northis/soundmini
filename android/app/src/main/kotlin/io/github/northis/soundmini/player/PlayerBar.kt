@@ -21,11 +21,11 @@ internal class PlayerBar(private val view: View, private val app: App) {
     init {
         val context = view.context
         view.setOnClickListener { context.startActivity(Intent(context, PlayerActivity::class.java)) }
-        play.setOnClickListener { context.startForegroundService(PlaybackService.toggle(context)) }
+        play.setOnClickListener { context.startForegroundService(PlaybackCommands.toggle(context)) }
         view.findViewById<View>(R.id.bar_next)
-            .setOnClickListener { context.startForegroundService(PlaybackService.next(context)) }
+            .setOnClickListener { context.startForegroundService(PlaybackCommands.next(context)) }
         view.findViewById<View>(R.id.bar_previous)
-            .setOnClickListener { context.startForegroundService(PlaybackService.previous(context)) }
+            .setOnClickListener { context.startForegroundService(PlaybackCommands.previous(context)) }
     }
 
     fun show(state: PlayerState?) {

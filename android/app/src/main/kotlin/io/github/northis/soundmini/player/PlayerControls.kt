@@ -52,9 +52,9 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
 
     fun notification(track: Track?, wanted: Boolean): Notification {
         val toggle = if (wanted) {
-            action(R.drawable.ic_pause, R.string.pause, PlaybackService.ACTION_TOGGLE)
+            action(R.drawable.ic_pause, R.string.pause, PlaybackCommands.TOGGLE)
         } else {
-            action(R.drawable.ic_play, R.string.play, PlaybackService.ACTION_TOGGLE)
+            action(R.drawable.ic_play, R.string.play, PlaybackCommands.TOGGLE)
         }
         val open = Intent(context, MainActivity::class.java)
         val style = Notification.MediaStyle()
@@ -66,9 +66,9 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
             .setContentText(track?.artist)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(action(R.drawable.ic_previous, R.string.previous, PlaybackService.ACTION_PREVIOUS))
+            .addAction(action(R.drawable.ic_previous, R.string.previous, PlaybackCommands.PREVIOUS))
             .addAction(toggle)
-            .addAction(action(R.drawable.ic_next, R.string.next, PlaybackService.ACTION_NEXT))
+            .addAction(action(R.drawable.ic_next, R.string.next, PlaybackCommands.NEXT))
             .setStyle(style)
             .build()
     }
@@ -95,7 +95,7 @@ internal class PlayerControls(private val context: Context, commands: MediaSessi
     private fun title(track: Track?) = track?.title ?: context.getString(R.string.loading)
 
     private fun action(icon: Int, title: Int, action: String): Notification.Action {
-        val intent = Intent(context, PlaybackService::class.java).setAction(action)
+        val intent = PlaybackCommands.intent(context, action)
         val pending = PendingIntent.getForegroundService(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
         return Notification.Action.Builder(
             Icon.createWithResource(context, icon),
