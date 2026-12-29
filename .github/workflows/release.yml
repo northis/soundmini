@@ -145,7 +145,7 @@ jobs:
 
   release:
     # After the image: `soundmini update` pulls it as soon as the release exists.
-    needs: [version, build, android, docker]
+    needs: [version, build, android, docker-manifest]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -195,8 +195,16 @@ jobs:
           git push origin HEAD:master
 
   docker:
+    # Each platform builds on its own runner: Rust under QEMU is many times slower.
     needs: [version, build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -205,17 +213,58 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push the server image
+      - name: Build and push the server image without a tag
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
-          push: true
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             SOUNDSAVE_COMMIT=${{ github.sha }}
             SOUNDSAVE_VERSION=${{ needs.version.outputs.version }}
             SOUNDSAVE_COMMIT_DATE=${{ github.event.head_commit.timestamp }}
             SOUNDSAVE_REPO=${{ github.repository }}
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ needs.version.outputs.tag }}
-            ghcr.io/${{ github.repository }}:latest
+      - name: Save the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir digests
+          touch "digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          # Not `soundmini-*`: the release job publishes every artifact with that name.
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  docker-manifest:
+    needs: [version, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish one image for all platforms
+        working-directory: digests
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create -t "$IMAGE:$TAG" -t "$IMAGE:latest" $(printf "$IMAGE@sha256:%s " *)
+          platforms=$(docker buildx imagetools inspect "$IMAGE:$TAG")
+          echo "$platforms"
+          grep -q 'linux/amd64' <<< "$platforms"
+          grep -q 'linux/arm64' <<< "$platforms"
