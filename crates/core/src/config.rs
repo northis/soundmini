@@ -324,6 +324,15 @@ impl Config {
         })
     }
 
+    /// The YouTube Music search with the cookies from the settings.
+    pub fn yt_search(&self) -> soundmini_ytmusic::YtSearch {
+        soundmini_ytmusic::YtSearch {
+            cookies: self.ytdlp_cookies.clone(),
+            cookies_bundle: self.ytdlp_cookies_bundle.clone(),
+            cookies_from_browser: self.ytdlp_cookies_from_browser.clone(),
+        }
+    }
+
     pub fn require_yandex(&self) -> Result<(String, String)> {
         let Some(token) = self.yandex_token.clone() else {
             bail!("YANDEX_TOKEN (or API_KEY) is not set");
@@ -338,6 +347,24 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Catches: cookies saved by `soundmini init` that yt-dlp never gets.
+    #[test]
+    fn the_cookies_of_the_env_file_reach_the_search() {
+        let dir = std::env::temp_dir().join(format!("soundmini-yt-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        std::fs::write(
+            &env,
+            "MUSIC_DIR=/music\nYTDLP_COOKIES=/keys/cookies.txt\nYTDLP_COOKIES_BUNDLE=text\nYTDLP_COOKIES_FROM_BROWSER=firefox\n",
+        )
+        .unwrap();
+        let search = Config::load(Some(&env), false).unwrap().yt_search();
+        assert_eq!(search.cookies.as_deref(), Some("/keys/cookies.txt"));
+        assert_eq!(search.cookies_bundle.as_deref(), Some("text"));
+        assert_eq!(search.cookies_from_browser.as_deref(), Some("firefox"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn secret_file_is_found_by_lowercase_name() {

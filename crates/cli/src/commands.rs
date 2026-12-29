@@ -115,7 +115,8 @@ pub(crate) async fn run(command: Command, env_file: &std::path::Path) -> Result<
             print_report(&report);
         }
         Command::YtPlaylist { url, format, out } => {
-            yt_playlist::download(url, format, out).await?;
+            let config = Config::load(Some(env_file), false)?;
+            yt_playlist::download(config.yt_search(), url, format, out).await?;
         }
         Command::Tags {
             playlist,

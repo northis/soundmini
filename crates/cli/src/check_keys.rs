@@ -34,7 +34,7 @@ pub(crate) async fn check_keys(env_file: &std::path::Path) -> Result<()> {
     }
 
     if config.ytdlp_cookies.is_some() || config.ytdlp_cookies_bundle.is_some() {
-        match yt_probe() {
+        match yt_probe(&config.yt_search()) {
             Ok(()) => println!("{} {}", style::heading("YouTube Music:"), style::ok("ok")),
             Err(err) => {
                 println!("{} {}", style::heading("YouTube Music:"), style::warn(&err));
@@ -125,8 +125,7 @@ async fn yandex_probe(token: &str) -> Result<(), String> {
         .map_err(|e| format!("token is not valid: {e}"))
 }
 
-fn yt_probe() -> Result<(), String> {
-    let search = soundmini_ytmusic::YtSearch::from_env();
+fn yt_probe(search: &soundmini_ytmusic::YtSearch) -> Result<(), String> {
     match search.search("test", 1) {
         Ok(list) if !list.is_empty() => Ok(()),
         Ok(_) => Err("no results (cookies may be expired)".into()),
