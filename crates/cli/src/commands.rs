@@ -4,7 +4,7 @@ use crate::args::Command;
 use crate::check_keys::check_keys;
 use crate::service::container;
 use crate::status::print_status;
-use crate::{doctor, init, install, update, yt_playlist, VERSION};
+use crate::{doctor, init, install, update, yt_playlist};
 use anyhow::{bail, Result};
 use soundmini_core::config::Config;
 use soundmini_core::db::LibraryStore;
@@ -43,7 +43,13 @@ pub(crate) async fn run(command: Command, env_file: &std::path::Path) -> Result<
                 env_file: Some(env_file.to_path_buf()),
             };
             let _ = elevated;
-            install::run_install(options, VERSION)?;
+            #[cfg(unix)]
+            {
+                let _ = options;
+                crate::unix_install::install()?;
+            }
+            #[cfg(not(unix))]
+            install::run_install(options, crate::VERSION)?;
         }
         Command::Uninstall {
             allusers,
@@ -53,6 +59,9 @@ pub(crate) async fn run(command: Command, env_file: &std::path::Path) -> Result<
             elevated,
         } => {
             let _ = elevated;
+            #[cfg(unix)]
+            crate::unix_install::uninstall(allusers, allsettings, quiet, yes)?;
+            #[cfg(not(unix))]
             install::run_uninstall(allusers, allsettings, quiet, yes)?;
         }
         Command::Init {

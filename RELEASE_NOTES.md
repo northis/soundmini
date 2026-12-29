@@ -1,0 +1,5 @@
+- Утилита для сервера теперь работает на Linux x64 и arm64. Установка одной командой: `curl -fsSL https://github.com/northis/soundmini/releases/latest/download/install.sh | sh`, затем `soundmini init` и `soundmini start`.
+- На Linux контейнер работает от вашего пользователя, поэтому новые треки и база не принадлежат root.
+- На Linux токены хранятся без шифрования в `~/.config/soundmini`. Прочитать их могут только ваш пользователь и root.
+- `soundmini check-keys` проверяет ключи из установленных настроек, а не из файла `.env` в текущей папке.
+- `soundmini update` больше не заменяет программу страницей ошибки, если загрузка не удалась.

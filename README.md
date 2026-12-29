@@ -73,7 +73,38 @@ You need Windows 10/11 and Docker Desktop.
    `http://192.168.0.1:8765` on another device. If it does not open there, allow
    the port in Windows Firewall.
 
-### Linux, NAS or any Docker host
+### Linux
+
+You need a 64-bit Linux on x64 or ARM64, for example Ubuntu, and
+[Docker Engine](https://docs.docker.com/engine/install/) with Compose v2. Your user
+must be able to run `docker` without `sudo`. Do not use Docker from snap: it cannot
+read the settings folder.
+
+1. Install the utility into `~/.local/bin`. This needs no root:
+
+   ```bash
+   curl -fsSL https://github.com/northis/soundmini/releases/latest/download/install.sh | sh
+   ```
+
+2. Run `soundmini init` and answer the questions. If the command is not found, log
+   in again: the shell adds `~/.local/bin` to `PATH` at login.
+3. Run `soundmini start` and open `http://<computer address>:8765`.
+
+If you already run the server with your own compose file, stop it first with
+`docker compose down` in its folder. Its database belongs to root, so the new
+container also runs as root. To run it as your user, change the owner before
+`soundmini start`:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" /srv/music
+```
+
+If `DATA_DIR` is another folder, change its owner too.
+
+### NAS or any other Docker host
+
+Use this way when you do not want to install the utility.
+
 
 You need Docker with Compose v2.
 
@@ -212,11 +243,16 @@ Cloudflare DNS.
 
 ## Configure
 
-`soundmini init` keeps the settings in `.env` next to the installed exe; another
-file can be passed with `--env-file`. Paths must be absolute. Secrets
-(`YANDEX_TOKEN`, `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`) are stored as
-`dpapi:<base64>`, encrypted with DPAPI. Cookies are imported into an encrypted
-bundle, so the original cookies file can be deleted afterwards.
+`soundmini init` keeps the settings in `.env`; another file can be passed with
+`--env-file`. Paths must be absolute. The cookies are copied, so the original
+cookies file can be deleted afterwards.
+
+- **Windows:** `.env` is next to the installed exe. Secrets (`YANDEX_TOKEN`,
+  `DISCOGS_TOKEN`, `YTDLP_COOKIES_BUNDLE`) are stored as `dpapi:<base64>`,
+  encrypted with DPAPI.
+- **Linux:** `.env`, the compose file and the cookies are in `~/.config/soundmini`.
+  Secrets are **not encrypted**: only your user and root can read the files. Do not
+  copy this folder to a place that others can read.
 
 ```bash
 soundmini init                                 # wizard
@@ -247,17 +283,22 @@ soundmini update [--rollback] [--force] [--port N] [--quiet]
 soundmini install / uninstall
 ```
 
-`install` copies the exe and `.env`, creates the missing directories from
+On Windows, `install` copies the exe and `.env`, creates the missing directories from
 `.env`, writes the install marker, the registry entry, the PATH entry and Start
 Menu shortcuts; `install --allusers` uses the machine PATH and
 `%ProgramData%\Microsoft\Windows\Start Menu\Programs\Soundmini`. `start` pulls
 `ghcr.io/northis/soundmini:v<program version>` (or `--tag`) and starts the
 container with the settings from `.env`. The rendered compose file in
-`%LOCALAPPDATA%\Soundmini` holds no secrets; the token reaches the container as
-a Docker secret. `update` downloads the latest host installer, replaces itself
+`%LOCALAPPDATA%\Soundmini` or `~/.config/soundmini` holds no secrets; the token reaches the container as
+a Docker secret. `update` downloads the latest version, replaces itself
 and recreates the container from the image for that tag. `SOUNDSAVE_BIND_ADDR`
 and `SOUNDSAVE_PORT` from `.env` set the host interface and port; `SOUNDMINI_IMAGE`
 and `SOUNDMINI_TAG` override the image and its tag.
+
+On Linux, `install.sh` installs the utility, and `uninstall` removes it;
+`--allsettings` also removes the settings. The music and the database stay. The
+container runs as the owner of the music directory when the data and the settings
+belong to the same user, otherwise as root.
 
 ## Build
 

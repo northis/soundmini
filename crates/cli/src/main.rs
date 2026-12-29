@@ -14,11 +14,13 @@ mod start_screen;
 mod status;
 mod style;
 mod tools;
+#[cfg(unix)]
+mod unix_install;
 mod update;
 #[cfg(windows)]
 mod win;
 #[cfg(not(windows))]
-#[path = "win_stub.rs"]
+#[path = "unix.rs"]
 mod win;
 mod yt_playlist;
 
@@ -42,7 +44,6 @@ async fn main() -> Result<()> {
     style::init();
     // A previous update may have left the new exe beside this one (the swap was
     // blocked, e.g. by antivirus): put it in place now, before doing any work.
-    #[cfg(windows)]
     if update::pending_update_new().is_some() {
         update::swap_in_new_exe();
     }

@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -29,6 +29,58 @@ jobs:
         run: cargo test --workspace
       - name: Build
         run: cargo build --workspace --release
+
+  linux-host:
+    # The same static build as in the release, and its installation.
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install the build and check tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools shellcheck
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the install script
+        run: shellcheck deploy/install.sh
+      - name: Build
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --target ${{ matrix.target }} -p soundmini
+      - name: Install and run
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cp target/${{ matrix.target }}/release/soundmini dist/soundmini-host-${{ matrix.target }}
+          SOUNDMINI_DOWNLOAD_URL="file://$PWD/dist" sh < deploy/install.sh
+          ~/.local/bin/soundmini status | tee status.txt
+          grep -q "Installed: $HOME/.local/bin/soundmini" status.txt
+      - name: Start the published image
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          soundmini init --set music-dir --value '~/music'
+          soundmini init --set token --value not-a-real-token
+          soundmini start --tag latest
+          soundmini status
+          # The container is not root, and it can write its database and read the token.
+          test "$(docker exec soundmini id -u)" = "$(id -u)"
+          test "$(stat -c %u ~/music/.soundsave/library.sqlite3)" = "$(id -u)"
+          test "$(docker exec soundmini cat /run/secrets/yandex_token)" = not-a-real-token
+          if docker inspect soundmini | grep not-a-real-token > /dev/null; then
+            echo "::error::docker inspect shows the token"
+            exit 1
+          fi
+          soundmini uninstall --allsettings --yes
+          test ! -e ~/.config/soundmini
 
   docker:
     runs-on: ${{ matrix.os }}

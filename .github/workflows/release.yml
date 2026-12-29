@@ -57,14 +57,17 @@ jobs:
             artifact: soundmini-player-installer
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            artifact: soundmini-srv
+            artifact: soundmini-host
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            artifact: soundmini-host
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - name: Install musl tools
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: Swatinem/rust-cache@v2
       - name: Test
@@ -84,6 +87,7 @@ jobs:
           SOUNDMINI_AUTHOR: ${{ github.event.head_commit.author.name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           SOUNDMINI_YEAR: 2026
+          CC_aarch64_unknown_linux_musl: musl-gcc
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -94,6 +98,7 @@ jobs:
             cargo build --release --target "${{ matrix.target }}" -p soundmini-player
             cp "target/${{ matrix.target }}/release/soundmini-player$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
           else
+            # `soundmini update` and deploy/install.sh use these asset names.
             cargo build --release --target "${{ matrix.target }}" -p soundmini
             cp "target/${{ matrix.target }}/release/soundmini$ext" "dist/${{ matrix.artifact }}-${{ matrix.target }}$ext"
           fi
@@ -159,6 +164,9 @@ jobs:
           pattern: soundmini-*
           path: dist
           merge-multiple: true
+      - name: Add the Linux install script
+        # A fork installs from its own releases.
+        run: sed "s|northis/soundmini|$GITHUB_REPOSITORY|g" deploy/install.sh > dist/install.sh
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

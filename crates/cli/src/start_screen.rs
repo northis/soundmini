@@ -153,7 +153,7 @@ fn offer_existing(dir: &std::path::Path, mode: &install::Mode) -> Result<()> {
     println!("  2 - remove the installed version");
     print!("Your choice (Enter to cancel): ");
     std::io::Write::flush(&mut std::io::stdout())?;
-    let choice = win::read_plain_line()?;
+    let choice = crate::console::read_plain_line()?;
     // A separate process: an all-users install restarts itself elevated with
     // its own arguments.
     let mut command = std::process::Command::new(install::exe_path()?);

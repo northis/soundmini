@@ -1,6 +1,7 @@
 //! The compose file of the service, rendered from `.env`.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use soundmini_platform::paths::{create_private_dir, expand_user, write_private};
 use std::path::{Path, PathBuf};
 
 const COMPOSE_TEMPLATE: &str = include_str!("../../../../deploy/docker/compose.template.yml");
@@ -9,6 +10,14 @@ pub(crate) fn env_values(env_file: &Path) -> std::collections::HashMap<String, S
     soundmini_core::config::load_env(Some(env_file))
 }
 
+/// The folder of the compose file and the token; on Linux also of `.env`.
+#[cfg(not(windows))]
+pub(crate) fn compose_dir() -> Result<PathBuf> {
+    let home = soundmini_platform::paths::home_dir().context("HOME is not set")?;
+    Ok(home.join(".config/soundmini"))
+}
+
+#[cfg(windows)]
 pub(crate) fn compose_dir() -> Result<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -41,6 +50,39 @@ pub(crate) fn render_compose_with(
     env_file: &Path,
     map: &std::collections::HashMap<String, String>,
 ) -> Result<PathBuf> {
+    render_compose_in(&compose_dir()?, env_file, map, docker_is_rootless())
+}
+
+/// Rootless Docker maps root in the container to the host user already.
+fn docker_is_rootless() -> bool {
+    cfg!(unix)
+        && super::docker::docker(&["info", "--format", "{{.SecurityOptions}}"], true)
+            .is_ok_and(|(ok, text)| ok && text.contains("name=rootless"))
+}
+
+/// The `user:` line: the container runs as the owner of the music, so that new
+/// files do not belong to root. Different owners mean that only root in the
+/// container can read the token and write everywhere: then there is no line.
+#[cfg(unix)]
+fn user_line(dirs: [&Path; 3]) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |dir: &Path| dir.metadata().ok().map(|m| (m.uid(), m.gid()));
+    match dirs.map(owner) {
+        [Some((uid, gid)), Some((data, _)), Some((settings, _))]
+            if uid == data && uid == settings =>
+        {
+            format!("    user: \"{uid}:{gid}\"")
+        }
+        _ => String::new(),
+    }
+}
+
+fn render_compose_in(
+    dir: &Path,
+    env_file: &Path,
+    map: &std::collections::HashMap<String, String>,
+    rootless: bool,
+) -> Result<PathBuf> {
     let merged: std::collections::HashMap<String, String> =
         soundmini_core::config::load_env(Some(env_file))
             .into_iter()
@@ -59,14 +101,7 @@ pub(crate) fn render_compose_with(
     };
     // ~ is expanded like Config does; Windows separators become forward slashes for compose.
     let expand = |raw: &str| -> String {
-        let value = if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-            match std::env::var_os("USERPROFILE") {
-                Some(home) => format!("{}/{}", std::path::PathBuf::from(home).display(), rest),
-                None => raw.to_string(),
-            }
-        } else {
-            raw.to_string()
-        };
+        let value = expand_user(raw).to_string_lossy().to_string();
         let slashed = value.replace('\\', "/");
         // A path written with doubled backslashes collapses to single slashes.
         if slashed.starts_with("//") {
@@ -126,18 +161,31 @@ pub(crate) fn render_compose_with(
     // The token cannot travel in `.env` when stored as `dpapi:` — the Linux container
     // has no DPAPI key to reveal it. Decrypt it on the host and mount it as a Docker
     // secret instead: the plaintext never lands in this file or in `docker inspect`.
-    let dir = compose_dir()?;
-    std::fs::create_dir_all(&dir)?;
+    create_private_dir(dir)?;
+    #[cfg(unix)]
+    let user = {
+        // Docker creates a missing folder as root, and the container cannot write there.
+        for path in [&music, &data] {
+            std::fs::create_dir_all(path).with_context(|| format!("creating {path}"))?;
+        }
+        if rootless {
+            String::new()
+        } else {
+            user_line([Path::new(&music), Path::new(&data), dir])
+        }
+    };
+    #[cfg(not(unix))]
+    let user = {
+        let _ = rootless;
+        String::new()
+    };
     let token = soundmini_core::config::reveal(&get("YANDEX_TOKEN", ""))
         .or_else(|| soundmini_core::config::reveal(&get("API_KEY", "")));
     let token_path = dir.join("yandex_token");
     let secrets = if token.is_some() {
-        let _ = std::fs::write(&token_path, token.as_deref().unwrap_or_default());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
-        }
+        // In place: a running container has this very file mounted.
+        write_private(&token_path, token.as_deref().unwrap_or_default())
+            .with_context(|| format!("writing {}", token_path.display()))?;
         "    secrets:\n      - yandex_token".to_string()
     } else {
         let _ = std::fs::remove_file(&token_path);
@@ -166,10 +214,11 @@ pub(crate) fn render_compose_with(
         .replace("{{MAIN_PLAYLIST}}", &get("MAIN_PLAYLIST", "Main"))
         .replace("{{MAX_DOWNLOADS}}", &get("MAX_DOWNLOADS", "20"))
         .replace("{{DELAY}}", &get("SOUNDSAVE_DELAY", "1.0"))
+        .replace("{{USER}}", &user)
         .replace("{{SECRETS}}", &secrets)
         .replace("{{SECRETS_TOP}}", &secrets_top);
-    let path = compose_path()?;
-    std::fs::write(&path, text)?;
+    let path = dir.join("docker-compose.yml");
+    write_private(&path, &text)?;
     Ok(path)
 }
 
@@ -177,15 +226,10 @@ pub(crate) fn render_compose_with(
 mod tests {
     use super::*;
 
-    /// `render_compose_with` writes one shared file under LOCALAPPDATA; tests that
-    /// render it must not run at the same time or they read each other's output.
-    static COMPOSE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn default_bind_publishes_the_port_once() {
         // 0.0.0.0 already includes loopback; publishing 127.0.0.1 as well made
         // compose fail with "address already in use".
-        let _guard = COMPOSE_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("soundmini-port-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let env = dir.join(".env");
@@ -195,7 +239,7 @@ mod tests {
         )
         .unwrap();
         let map = soundmini_core::config::load_env(Some(&env));
-        let rendered = render_compose_with(&env, &map).unwrap();
+        let rendered = render_compose_in(&dir, &env, &map, false).unwrap();
         let text = std::fs::read_to_string(&rendered).unwrap();
         assert!(text.contains("\"0.0.0.0:8966:8765\""), "{text}");
         assert!(
@@ -209,7 +253,6 @@ mod tests {
     fn token_is_mounted_as_a_secret_not_passed_as_env() {
         // A `dpapi:` value cannot be decrypted inside the Linux container; the host
         // decrypts it into a file and compose mounts that as a secret.
-        let _guard = COMPOSE_LOCK.lock().unwrap();
         let dir =
             std::env::temp_dir().join(format!("soundmini-secret-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -220,7 +263,7 @@ mod tests {
         )
         .unwrap();
         let map = soundmini_core::config::load_env(Some(&env));
-        let rendered = render_compose_with(&env, &map).unwrap();
+        let rendered = render_compose_in(&dir, &env, &map, false).unwrap();
         let text = std::fs::read_to_string(&rendered).unwrap();
         assert!(text.contains("secret"), "{text}");
         assert!(
@@ -238,7 +281,6 @@ mod tests {
 
     #[test]
     fn compose_paths_are_unquoted_and_slashed() {
-        let _guard = COMPOSE_LOCK.lock().unwrap();
         let dir =
             std::env::temp_dir().join(format!("soundmini-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -249,7 +291,7 @@ mod tests {
         )
         .unwrap();
         let map = soundmini_core::config::load_env(Some(&env));
-        let rendered = render_compose_with(&env, &map).unwrap();
+        let rendered = render_compose_in(&dir, &env, &map, false).unwrap();
         let text = std::fs::read_to_string(&rendered).unwrap();
         assert!(text.contains("\"E:/!sound:/music\""), "{text}");
         assert!(text.contains("MAIN_PLAYLIST: \"Library\""), "{text}");
@@ -263,9 +305,39 @@ mod tests {
         }
         assert!(text.contains("SOUNDSAVE_PORT: 8765"), "{text}");
         // The compose file must not hold secrets: they come from the env_file.
-        assert!(!text.contains("YANDEX_TOKEN:"), "{text}");
-        assert!(!text.contains("API_KEY"), "{text}");
+        // The empty values hide the ones of env_file from `docker inspect`.
+        assert!(text.contains("YANDEX_TOKEN: \"\""), "{text}");
+        assert!(text.contains("API_KEY: \"\""), "{text}");
         assert!(text.contains("env_file:"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_container_runs_as_the_owner_of_the_music() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("soundmini-user-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = dir.join(".env");
+        let music = dir.join("music");
+        std::fs::write(
+            &env,
+            format!("MUSIC_DIR={}\nYANDEX_TOKEN=plain\n", music.display()),
+        )
+        .unwrap();
+        let map = soundmini_core::config::load_env(Some(&env));
+        let render = |rootless| {
+            let file = render_compose_in(&dir, &env, &map, rootless).unwrap();
+            std::fs::read_to_string(file).unwrap()
+        };
+        let text = render(false);
+        // The folders exist before Docker can create them as root.
+        let meta = music.join(".soundsave").metadata().unwrap();
+        let user = format!("user: \"{}:{}\"", meta.uid(), meta.gid());
+        assert!(text.contains(&user), "{text}");
+        assert!(!render(true).contains("user:"));
+        let mode = dir.join("yandex_token").metadata().unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

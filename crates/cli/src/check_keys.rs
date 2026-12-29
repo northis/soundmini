@@ -1,6 +1,6 @@
 //! `soundmini check-keys`: the Yandex Music token and the YouTube Music cookies.
 
-use crate::console::{ask_yes, interactive_ok};
+use crate::console::{ask_yes, interactive_ok, read_plain_line};
 use crate::{init, style, win};
 use anyhow::Result;
 use soundmini_core::config::Config;
@@ -8,7 +8,7 @@ use soundmini_core::config::Config;
 /// `soundmini check-keys`: verify the Yandex Music token and the YouTube Music
 /// cookies, and offer to replace only what stopped working.
 pub(crate) async fn check_keys(env_file: &std::path::Path) -> Result<()> {
-    let config = Config::load(None, false).or_else(|_| Config::load(Some(env_file), false))?;
+    let config = Config::load(Some(env_file), false)?;
     let mut to_replace: Vec<&'static str> = Vec::new();
 
     match config.yandex_token.as_deref() {
@@ -84,7 +84,7 @@ pub(crate) async fn check_keys(env_file: &std::path::Path) -> Result<()> {
                     print!("Path to the new cookies.txt (or 'bundle'): ");
                     use std::io::Write;
                     std::io::stdout().flush()?;
-                    let value = win::read_plain_line()?.trim().to_string();
+                    let value = read_plain_line()?.trim().to_string();
                     if value.is_empty() {
                         continue;
                     }
@@ -102,12 +102,7 @@ pub(crate) async fn check_keys(env_file: &std::path::Path) -> Result<()> {
                         continue;
                     }
                     if std::path::Path::new(&value).is_file() {
-                        let text = std::fs::read_to_string(&value)?;
-                        map.remove("YTDLP_COOKIES");
-                        map.insert(
-                            "YTDLP_COOKIES_BUNDLE".into(),
-                            init::protect_secret(&text, &mode)?,
-                        );
+                        init::import_cookies_from(&mut map, &mode, std::path::Path::new(&value))?;
                     } else {
                         eprintln!("cookies file not found: {value}");
                     }

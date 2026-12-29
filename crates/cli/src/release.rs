@@ -5,7 +5,14 @@ use std::time::Duration;
 /// The repository the binary was built from (CI sets it; a fork updates from itself).
 const BUILT_REPO: &str = env!("SOUNDMINI_REPO");
 
-const ASSET: &str = "soundmini-host-installer-x86_64-pc-windows-msvc.exe";
+/// The release file with the utility for this system. The names are set in
+/// `.github/workflows/release.yml`.
+fn asset_name(os: &str, arch: &str) -> String {
+    match os {
+        "windows" => format!("soundmini-host-installer-{arch}-pc-windows-msvc.exe"),
+        _ => format!("soundmini-host-{arch}-unknown-{os}-musl"),
+    }
+}
 
 pub(crate) fn repo() -> String {
     std::env::var("SOUNDMINI_REPO")
@@ -25,9 +32,10 @@ pub(crate) fn latest_release() -> Option<(String, String)> {
     let value: serde_json::Value = client.get(&url).send().ok()?.json().ok()?;
     let tag = value.get("tag_name")?.as_str()?.to_string();
     let assets = value.get("assets")?.as_array()?;
+    let name = asset_name(std::env::consts::OS, std::env::consts::ARCH);
     let asset = assets
         .iter()
-        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET))?;
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))?;
     let url = asset.get("browser_download_url")?.as_str()?.to_string();
     Some((tag, url))
 }
@@ -45,4 +53,26 @@ pub(crate) async fn check_latest_version() -> Option<String> {
         .get("tag_name")
         .and_then(|t| t.as_str())
         .map(|t| t.trim_start_matches('v').to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Catches: an update that replaces the program with a file for another system.
+    #[test]
+    fn each_system_updates_from_its_own_file() {
+        assert_eq!(
+            asset_name("windows", "x86_64"),
+            "soundmini-host-installer-x86_64-pc-windows-msvc.exe"
+        );
+        assert_eq!(
+            asset_name("linux", "x86_64"),
+            "soundmini-host-x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            asset_name("linux", "aarch64"),
+            "soundmini-host-aarch64-unknown-linux-musl"
+        );
+    }
 }
