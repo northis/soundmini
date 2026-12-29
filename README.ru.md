@@ -14,7 +14,8 @@
 
 <p align="center">
   <a href="https://github.com/northis/soundmini/releases/latest"><img src="https://img.shields.io/github/v/release/northis/soundmini?label=release&color=7c3aed" alt="Latest release" /></a>
-  <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-host-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=host&label=host&labelColor=2e1065&color=facc15" alt="Download the host installer" /></a>
+  <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-host-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=host&label=win%20host&labelColor=2e1065&color=facc15" alt="Download the Windows host installer" /></a>
+  <a href="#linux"><img src="https://img.shields.io/badge/linux%20host-curl%20%7C%20sh-facc15?labelColor=2e1065" alt="Install the Linux host with a script" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=player&label=win%20player&labelColor=2e1065&color=facc15" alt="Download the Windows player installer" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-android.apk"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=android&label=android&labelColor=2e1065&color=facc15" alt="Download the Android player" /></a>
   <a href="https://github.com/northis/soundmini/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/northis/soundmini/ci.yml?branch=master&label=CI" alt="CI status" /></a>
@@ -22,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/soundmini-overview.png" alt="Soundmini: one standalone exe, Docker runs the web app next to the SQLite index and music folders; listen from browser, PWA, Windows and Android apps" />
+  <img src="docs/soundmini-overview.png" alt="Soundmini: a Docker container on a Windows (x64) or Linux (x64, arm64) host runs the web app next to the SQLite index and music folders; listen from browser, PWA, Windows and Android apps" />
 </p>
 
 Soundmini играет музыку из папок вашего компьютера или домашнего сервера в
