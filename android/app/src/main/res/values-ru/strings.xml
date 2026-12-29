@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="server_address">Адрес сервера, например 192.168.0.1:8765</string>
+    <string name="connect">Подключить</string>
+    <string name="play">Играть</string>
+    <string name="pause">Пауза</string>
+    <string name="next">Следующий</string>
+    <string name="previous">Предыдущий</string>
+    <string name="allow_background">Разрешить работу в фоне</string>
+    <string name="playback_channel">Воспроизведение</string>
+    <string name="loading">Загрузка…</string>
+    <string name="address_empty">Введите адрес сервера.</string>
+    <string name="not_soundmini">По этому адресу нет сервера Soundmini.</string>
+    <string name="no_connection">Нет соединения: %1$s</string>
+    <string name="no_browser">Нет браузера для входа.</string>
+    <string name="login_waiting">Войдите в браузере.</string>
+    <string name="login_needed">Нажмите «Подключить», чтобы войти.</string>
+    <string name="connected">Подключено. Выберите плейлист.</string>
+</resources>

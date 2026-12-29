@@ -1,7 +1,20 @@
 # Android and Kotlin Rules
 
-Read [the common rules](../AGENTS.md) first. The client does not exist yet.
-Add its build and test commands here when you create the project.
+Read [the common rules](../AGENTS.md) first. The client is at stage 0 of
+[the plan](../docs/android-client-plan.md): a trial app without the final UI.
+
+Build with JDK 17 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`). Run this in
+`android/` before you report a change as done:
+
+```shell
+./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
+```
+
+Read the log of a debug build from a connected phone:
+
+```shell
+adb shell "run-as io.github.northis.soundmini.debug sh -c 'cat no_backup/logs/*'"
+```
 
 The main goal is a small APK built on platform APIs. The rules below take
 priority over the external guides:
@@ -77,6 +90,6 @@ example for caching or gapless playback.
   and login callback.
 - Use the same API examples as the server tests, so that both sides check one contract.
 
-## Open Decision
+## Android Versions
 
-Agree on `minSdk` with the project owner before you create the project.
+`minSdk` is 29 (Android 10). Do not add code for older versions.

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Soundmini</string>
+    <string name="playlist_row" translatable="false">%1$s (%2$d)</string>
+    <string name="server_address">Server address, for example 192.168.0.1:8765</string>
+    <string name="connect">Connect</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="next">Next</string>
+    <string name="previous">Previous</string>
+    <string name="allow_background">Allow work in the background</string>
+    <string name="playback_channel">Playback</string>
+    <string name="loading">Loading…</string>
+    <string name="address_empty">Enter the server address.</string>
+    <string name="not_soundmini">There is no Soundmini server at this address.</string>
+    <string name="no_connection">No connection: %1$s</string>
+    <string name="no_browser">There is no browser to log in with.</string>
+    <string name="login_waiting">Finish the login in the browser.</string>
+    <string name="login_needed">Press Connect to log in.</string>
+    <string name="connected">Connected. Choose a playlist.</string>
+</resources>
