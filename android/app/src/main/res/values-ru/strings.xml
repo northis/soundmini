@@ -62,4 +62,27 @@
     <string name="theme_dark_name">Тёмная</string>
     <string name="background_allowed">Работа в фоне: разрешена</string>
     <string name="background_limited">Работа в фоне: ограничена системой. Нажмите, чтобы разрешить её, иначе музыка может остановиться.</string>
+    <string name="logged_in_as">Вы вошли как %1$s</string>
+    <string name="logged_in">Вход выполнен</string>
+    <string name="no_login">Вход не нужен</string>
+    <string name="background_restricted">Работа в фоне: запрещена в настройках системы. Нажмите и разрешите её в разделе «Батарея», иначе музыка остановится.</string>
+    <string name="background_help">Как запретить этому телефону закрывать приложения</string>
+    <string name="background_title">Музыка с выключенным экраном</string>
+    <string name="background_why">Чтобы сберечь батарею, Android может остановить музыку при выключенном экране. Разрешите Soundmini работать в фоне. Приложение работает там, только пока играет музыка.</string>
+    <string name="background_allow">Разрешить</string>
+    <string name="not_now">Не сейчас</string>
+    <string name="cache_limit">Лимит кэша музыки: %1$s</string>
+    <string name="cache_clear">Очистить кэш: %1$s</string>
+    <string name="cache_clear_question">Удалить скачанные треки и обложки? Они скачаются снова, когда понадобятся.</string>
+    <string name="clear">Очистить</string>
+    <string name="cancel">Отмена</string>
+    <string name="size_mb">%1$.0f МБ</string>
+    <string name="size_gb">%1$.1f ГБ</string>
+    <string name="log_keep">Вести журнал событий</string>
+    <string name="log_save">Сохранить журнал событий…</string>
+    <string name="log_saved">Журнал сохранён</string>
+    <string name="log_not_saved">Не удалось сохранить журнал</string>
+    <string name="app_version">Плеер: %1$s</string>
+    <string name="server_version">Сервер: %1$s</string>
+    <string name="no_data">нет данных</string>
 </resources>

@@ -35,6 +35,19 @@ class TrackCacheTest {
         assertEquals(2, downloads)
     }
 
+    @Test
+    fun `clearing keeps a running download`() {
+        val cache = TrackCache(temp.root)
+        cache.fetch(track("a")) { it.writeText("12345") }
+        val second = cache.fetch(track("b")) {
+            it.writeText("new")
+            cache.clear()
+        }
+        assertEquals("new", second.readText())
+        assertNull(cache.find(track("a")))
+        assertEquals(3, cache.size())
+    }
+
     // Catches: half a track taken for a whole one after a broken connection.
     @Test
     fun `a broken download leaves nothing`() {

@@ -25,8 +25,11 @@ import io.github.northis.soundmini.player.PlaybackService
 import io.github.northis.soundmini.player.PlayerActivity
 import io.github.northis.soundmini.player.PlayerBar
 import io.github.northis.soundmini.player.PlayerState
+import io.github.northis.soundmini.settings.Background
 import io.github.northis.soundmini.settings.SettingsActivity
 import io.github.northis.soundmini.settings.Theme
+import io.github.northis.soundmini.settings.background
+import io.github.northis.soundmini.settings.explainBackground
 import java.util.concurrent.Executors
 
 /** The tracks of a playlist, with the player bar under them. */
@@ -201,6 +204,10 @@ class MainActivity : Screen() {
     private val showPlayback: (PlayerState?) -> Unit = { state ->
         bar.show(state)
         adapter.current = state?.takeIf { it.playlist == opened }?.track?.id
+        if (state?.wanted == true && !app.settings.backgroundExplained && background() != Background.ALLOWED) {
+            app.settings.backgroundExplained = true
+            explainBackground()
+        }
         val tracks = adapter.tracks
         worker.execute {
             val cached = tracks.filter { app.cache.find(it) != null }.map { it.id }.toSet()

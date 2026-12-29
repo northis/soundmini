@@ -23,6 +23,8 @@ class Api(private val baseUrl: String, private val token: () -> String?) {
     /** JSON for [parseTracks]. */
     fun tracks(playlistId: Long): String = text("/api/playlists/$playlistId/tracks")
 
+    fun version(): ServerVersion = parseVersion(text("/api/version"))
+
     fun cover(coverUrl: String): ByteArray = open(coverUrl) { it.inputStream.readBytes() }
 
     /** Ask the server to load the new tracks of a playlist. */

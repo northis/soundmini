@@ -2,6 +2,7 @@ package io.github.northis.soundmini.log
 
 import android.util.Log
 import java.io.File
+import java.io.OutputStream
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -18,6 +19,10 @@ object EventLog {
     @Volatile
     private var dir: File? = null
 
+    /** Off: nothing goes to the file. The old files stay until they expire. */
+    @Volatile
+    var enabled = true
+
     fun start(dir: File) {
         this.dir = dir
         writer.execute {
@@ -30,7 +35,7 @@ object EventLog {
         val day = LocalDate.now()
         val time = LocalTime.now().format(TIME)
         Log.i("soundmini", message)
-        val dir = dir ?: return
+        val dir = dir?.takeIf { enabled } ?: return
         writer.execute {
             // A full disk must not stop the music.
             runCatching {
@@ -38,6 +43,12 @@ object EventLog {
                 dir.resolve("player-$day.log").appendText("$time $message\n")
             }
         }
+    }
+
+    /** Copy all days, the oldest first. Blocks. */
+    fun copyTo(output: OutputStream) {
+        flush()
+        dir?.listFiles().orEmpty().sortedBy { it.name }.forEach { file -> file.inputStream().use { it.copyTo(output) } }
     }
 
     /** Wait for the queued lines before the process ends. */

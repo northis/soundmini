@@ -66,4 +66,27 @@
     <string name="theme_dark_name">Dark</string>
     <string name="background_allowed">Work in the background: allowed</string>
     <string name="background_limited">Work in the background: limited by the system. Press to allow it, so that the music does not stop.</string>
+    <string name="logged_in_as">Logged in as %1$s</string>
+    <string name="logged_in">Logged in</string>
+    <string name="no_login">No login is required</string>
+    <string name="background_restricted">Work in the background: forbidden in the system settings. Press and allow it under “Battery”, so that the music does not stop.</string>
+    <string name="background_help">How to stop this phone from closing apps</string>
+    <string name="background_title">Music with the screen off</string>
+    <string name="background_why">To save the battery, Android can stop the music when the screen is off. Allow Soundmini to work in the background. It works there only while the music plays.</string>
+    <string name="background_allow">Allow</string>
+    <string name="not_now">Not now</string>
+    <string name="cache_limit">Limit of the music cache: %1$s</string>
+    <string name="cache_clear">Clear the cache: %1$s</string>
+    <string name="cache_clear_question">Delete the downloaded tracks and covers? They will be downloaded again when they are needed.</string>
+    <string name="clear">Clear</string>
+    <string name="cancel">Cancel</string>
+    <string name="size_mb">%1$.0f MB</string>
+    <string name="size_gb">%1$.1f GB</string>
+    <string name="log_keep">Keep an event log</string>
+    <string name="log_save">Save the event log…</string>
+    <string name="log_saved">The log is saved</string>
+    <string name="log_not_saved">Cannot save the log</string>
+    <string name="app_version">Player: %1$s</string>
+    <string name="server_version">Server: %1$s</string>
+    <string name="no_data">no data</string>
 </resources>

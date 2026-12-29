@@ -43,6 +43,13 @@ class AnswersTest {
     }
 
     @Test
+    fun `the version keeps only a web link`() {
+        val body = """{"tag":"v1.2.3","tag_url":"https://e.com/t","short":"abc1234","commit_url":""}"""
+        assertEquals(ServerVersion("v1.2.3", "abc1234", "https://e.com/t"), parseVersion(body))
+        assertNull(parseVersion(body.replace("https:", "intent:")).url)
+    }
+
+    @Test
     fun `a page that is not JSON is a server error`() {
         assertThrows(ServerException::class.java) { parsePlaylists("<html>") }
     }

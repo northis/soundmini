@@ -56,6 +56,9 @@ class Covers(private val dir: File, private val api: () -> Api?) {
         }
     }
 
+    /** Size of the saved covers in bytes. */
+    fun size(): Long = dir.listFiles().orEmpty().sumOf { it.length() }
+
     fun clear() {
         memory.evictAll()
         dir.deleteRecursively()

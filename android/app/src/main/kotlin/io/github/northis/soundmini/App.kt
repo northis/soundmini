@@ -47,6 +47,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        EventLog.enabled = settings.keepLog
         EventLog.start(noBackupFilesDir.resolve("logs"))
         EventLog.write("start: ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}")
         logLastExit()

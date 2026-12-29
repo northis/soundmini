@@ -45,7 +45,7 @@ abstract class Screen : Activity() {
     protected fun chooseLanguage() {
         val codes = listOf(null, "en", "ru")
         val names = listOf(R.string.language_system, R.string.language_en, R.string.language_ru)
-        choose(names, codes.indexOf(app.settings.language)) { app.settings.language = codes[it] }
+        choose(names.map(::getString), codes.indexOf(app.settings.language)) { app.settings.language = codes[it] }
     }
 
     protected fun languageName(): String = getString(
@@ -57,9 +57,9 @@ abstract class Screen : Activity() {
     )
 
     /** A list of names. The screen is drawn anew after the choice. */
-    protected fun choose(names: List<Int>, selected: Int, save: (Int) -> Unit) {
+    protected fun choose(names: List<String>, selected: Int, save: (Int) -> Unit) {
         AlertDialog.Builder(this)
-            .setSingleChoiceItems(names.map(::getString).toTypedArray(), selected) { dialog, index ->
+            .setSingleChoiceItems(names.toTypedArray(), selected) { dialog, index ->
                 dialog.dismiss()
                 save(index)
                 recreate()

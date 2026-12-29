@@ -39,6 +39,15 @@ data class SyncJob(
     val error: String? = null,
 )
 
+/** Build of the server. */
+data class ServerVersion(val tag: String, val commit: String?, val url: String?)
+
+internal fun parseVersion(body: String): ServerVersion = parse(body) {
+    // The link goes to the browser, so it must not start another app.
+    val url = it.text("tag_url")?.takeIf { url -> url.startsWith("https://") }
+    ServerVersion(it.getString("tag"), it.text("short"), url)
+}
+
 internal fun parsePlaylists(body: String): List<Playlist> = parseList(body, "playlists") {
     val synced = it.optBoolean("syncable")
     Playlist(

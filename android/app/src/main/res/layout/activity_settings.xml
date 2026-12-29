@@ -37,37 +37,58 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:divider="@drawable/divider"
+            android:orientation="vertical"
+            android:showDividers="middle|end">
 
             <TextView
                 android:id="@+id/server"
                 style="@style/Setting" />
 
-            <View style="@style/Divider" />
-
             <TextView
                 android:id="@+id/log_out"
                 style="@style/Setting" />
-
-            <View style="@style/Divider" />
 
             <TextView
                 android:id="@+id/language"
                 style="@style/Setting" />
 
-            <View style="@style/Divider" />
-
             <TextView
                 android:id="@+id/theme"
                 style="@style/Setting" />
-
-            <View style="@style/Divider" />
 
             <TextView
                 android:id="@+id/background"
                 style="@style/Setting" />
 
-            <View style="@style/Divider" />
+            <TextView
+                android:id="@+id/background_help"
+                style="@style/Setting" />
+
+            <TextView
+                android:id="@+id/cache_limit"
+                style="@style/Setting" />
+
+            <TextView
+                android:id="@+id/cache_clear"
+                style="@style/Setting" />
+
+            <Switch
+                android:id="@+id/log"
+                style="@style/Setting"
+                android:text="@string/log_keep" />
+
+            <TextView
+                android:id="@+id/log_save"
+                style="@style/Setting" />
+
+            <TextView
+                android:id="@+id/app_version"
+                style="@style/Setting" />
+
+            <TextView
+                android:id="@+id/server_version"
+                style="@style/Setting" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

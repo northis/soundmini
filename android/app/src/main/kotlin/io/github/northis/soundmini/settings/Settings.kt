@@ -48,8 +48,19 @@ class Settings(private val store: SharedPreferences) {
         get() = store.getLong("playlist", -1).takeIf { it >= 0 }
         set(value) = store.edit().putLong("playlist", value ?: -1).apply()
 
-    val cacheLimit: Long
-        get() = store.getLong("cache_limit_mb", 2048) * 1024 * 1024
+    /** Bytes. */
+    var cacheLimit: Long
+        get() = store.getLong("cache_limit_mb", 2048) * MB
+        set(value) = store.edit().putLong("cache_limit_mb", value / MB).apply()
+
+    var keepLog: Boolean
+        get() = store.getBoolean("keep_log", true)
+        set(value) = store.edit().putBoolean("keep_log", value).apply()
+
+    /** The app explained once why it wants to work in the background. */
+    var backgroundExplained: Boolean
+        get() = store.getBoolean("background_explained", false)
+        set(value) = store.edit().putBoolean("background_explained", value).apply()
 
     /** Where a playlist stopped, or null. */
     fun position(playlist: Long): Position? {
@@ -60,6 +71,10 @@ class Settings(private val store: SharedPreferences) {
     fun savePosition(playlist: Long, position: Position) = store.edit()
         .putString("position:$playlist", "${position.track}:${position.ms}")
         .apply()
+
+    private companion object {
+        const val MB = 1024 * 1024L
+    }
 }
 
 data class Position(val track: Long, val ms: Int)

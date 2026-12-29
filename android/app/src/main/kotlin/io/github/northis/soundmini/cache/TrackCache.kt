@@ -43,6 +43,12 @@ class TrackCache(private val dir: File) {
         }
     }
 
+    /** Size of all files in bytes. */
+    fun size(): Long = dir.listFiles().orEmpty().sumOf { it.length() }
+
+    /** Delete all tracks. A running download goes on. */
+    fun clear() = trim(0, emptyList())
+
     /** Delete old files until the rest fits [limit] bytes. The tracks to [keep] stay. */
     fun trim(limit: Long, keep: List<Track>) {
         val names = keep.map { file(it).name }.toSet()
