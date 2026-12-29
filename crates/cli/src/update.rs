@@ -4,7 +4,7 @@
 use crate::console::{ask_yes, interactive_ok};
 use crate::doctor::verify_install;
 use crate::release::latest_release;
-use crate::service::compose::{compose_dir, compose_path, env_values, render_compose_with};
+use crate::service::compose::compose_dir;
 use crate::service::container::{container_running, read_config, restore_previous, run_container};
 use crate::service::docker::require_docker;
 use anyhow::{bail, Result};
@@ -23,12 +23,8 @@ pub(crate) fn run_update(
     let config = read_config(env_file);
     let port = if port == 8765 { config.web_port } else { port };
     require_docker()?;
-    let compose = compose_path()?;
     if rollback {
-        if !compose.is_file() {
-            let _ = render_compose_with(env_file, &env_values(env_file))?;
-        }
-        return restore_previous(&compose, port);
+        return restore_previous(env_file, port);
     }
     let Some((tag, asset)) = latest_release() else {
         bail!("cannot reach GitHub Releases");

@@ -288,7 +288,8 @@ soundmini install / uninstall
 контейнер с настройками из `.env`. В compose-файле в `%LOCALAPPDATA%\Soundmini`
 или `~/.config/soundmini` секретов нет: токен попадает в контейнер как секрет Docker. `update` скачивает
 последнюю версию, заменяет программу и пересоздаёт контейнер из образа той же
-версии. `SOUNDSAVE_BIND_ADDR` и `SOUNDSAVE_PORT` задают адрес и порт на хосте,
+версии. `update --rollback` возвращает контейнер, но не утилиту, к предыдущему
+образу до следующего `start` или `update`. `SOUNDSAVE_BIND_ADDR` и `SOUNDSAVE_PORT` задают адрес и порт на хосте,
 `SOUNDMINI_IMAGE` и `SOUNDMINI_TAG` — другой образ и его тег.
 
 На Linux утилиту ставит `install.sh`, а удаляет `uninstall`; с `--allsettings`

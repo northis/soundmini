@@ -79,6 +79,16 @@ jobs:
             echo "::error::docker inspect shows the token"
             exit 1
           fi
+          # A rollback returns to the version that the last start replaced.
+          image() { docker inspect --format '{{.Image}}' soundmini; }
+          latest=$(image)
+          soundmini start --tag v0.1.50
+          old=$(image)
+          test "$old" != "$latest"
+          soundmini start --tag latest
+          test "$(image)" = "$latest"
+          soundmini update --rollback
+          test "$(image)" = "$old"
           soundmini uninstall --allsettings --yes
           test ! -e ~/.config/soundmini
 

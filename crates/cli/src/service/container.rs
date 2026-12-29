@@ -2,7 +2,7 @@
 
 use super::compose::{env_values, image, render_compose_with};
 use super::docker::{docker, docker_for, require_docker};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use soundmini_platform::paths::write_text_atomic;
 use soundmini_platform::version::compare_tags;
 use std::path::{Path, PathBuf};
@@ -89,15 +89,6 @@ pub(crate) fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) 
     if !quiet {
         eprintln!("Pulling {}:{tag}...", image());
     }
-    let _ = docker(
-        &[
-            "image",
-            "tag",
-            &format!("{}:latest", image()),
-            &format!("{}:previous", image()),
-        ],
-        true,
-    );
     let (ok, _) = docker_for(&["pull", &format!("{}:{tag}", image())], false, 900)?;
     if !ok {
         bail!("docker pull failed for {}:{tag}", image());
@@ -105,14 +96,20 @@ pub(crate) fn run_container(env_file: &Path, tag: &str, port: u16, quiet: bool) 
     if !quiet {
         eprintln!("Starting the service container...");
     }
-    let (ok, _) = compose_up(&compose_file, false)?;
-    if !ok {
-        restore_previous(&compose_file, port)?;
-        bail!("docker compose up failed");
-    }
-    if !wait_ready(port, "") {
-        restore_previous(&compose_file, port)?;
-        bail!("the new container did not become healthy");
+    let replaced = keep_previous_image(tag)?;
+    let failure = if !compose_up(&compose_file, false)?.0 {
+        Some("docker compose up failed")
+    } else if !wait_ready(port, "") {
+        Some("the new container did not become healthy")
+    } else {
+        None
+    };
+    if let Some(failure) = failure {
+        // With the same image the settings are the cause: an older one does not help.
+        if replaced {
+            restore_previous(env_file, port).with_context(|| failure)?;
+        }
+        bail!(failure);
     }
     // The rendered compose now names the tag that actually runs; keep `.env` in
     // step so a later `start` (or a restart of the container) uses the same one
@@ -146,36 +143,44 @@ fn set_env_tag(env_file: &Path, tag: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn restore_previous(compose: &Path, port: u16) -> Result<()> {
-    eprintln!("warning: restoring the previous image");
-    let (ok, _) = docker(
-        &["image", "inspect", &format!("{}:previous", image())],
-        true,
-    )?;
-    if !ok {
-        bail!("cannot roll back: no previous image tag");
+/// Tag the image of the present container as `previous` when *tag* is another
+/// image. Returns true when it is: then a rollback has a version to return to.
+fn keep_previous_image(tag: &str) -> Result<bool> {
+    let id = |args: &[&str]| -> Result<Option<String>> {
+        let (ok, text) = docker(args, true)?;
+        Ok(ok.then(|| text.trim().to_string()))
+    };
+    let new = format!("{}:{tag}", image());
+    let new = id(&["image", "inspect", "--format", "{{.Id}}", &new])?;
+    let Some(current) = id(&["inspect", "--format", "{{.Image}}", "soundmini"])? else {
+        return Ok(false);
+    };
+    if new.as_ref() == Some(&current) {
+        return Ok(false);
     }
-    let (ok, _) = docker(
-        &[
-            "image",
-            "tag",
-            &format!("{}:previous", image()),
-            &format!("{}:latest", image()),
-        ],
-        true,
-    )?;
-    let _ = ok;
-    // Replace the image tag in the rendered compose file and start it again.
-    let rendered = std::fs::read_to_string(compose)?.replace(
-        &format!("{}:latest", image()),
-        &format!("{}:previous", image()),
-    );
-    std::fs::write(compose, rendered)?;
-    let (ok, _) = compose_up(compose, false)?;
+    let previous = format!("{}:previous", image());
+    let (ok, text) = docker(&["image", "tag", &current, &previous], true)?;
+    if !ok {
+        eprintln!("warning: cannot keep the previous image for a rollback: {text}");
+    }
+    Ok(ok)
+}
+
+/// Run the container from the image that the last update replaced.
+pub(crate) fn restore_previous(env_file: &Path, port: u16) -> Result<()> {
+    let previous = format!("{}:previous", image());
+    if !docker(&["image", "inspect", &previous], true)?.0 {
+        bail!("cannot roll back: there is no previous image");
+    }
+    eprintln!("warning: restoring the previous image");
+    let mut values = env_values(env_file);
+    values.insert("SOUNDMINI_TAG".to_string(), "previous".to_string());
+    let compose = render_compose_with(env_file, &values)?;
+    let (ok, _) = compose_up(&compose, false)?;
     if !ok || !wait_ready(port, "") {
         bail!("rollback failed: the container did not become healthy");
     }
-    eprintln!("Rolled back to the previous image.");
+    eprintln!("Rolled back to the previous image. The next `soundmini start` or `soundmini update` installs the current version again.");
     Ok(())
 }
 
