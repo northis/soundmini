@@ -97,6 +97,8 @@ example for caching or gapless playback.
   commit and the home of a build. The owner of the repository is a part of the
   application id. After a release the id and the signing key must not change.
 - The app takes only the asset `soundmini-player-android.apk` and checks its SHA-256.
+- Before a release, start a release build on the newest Android: a debug build skips
+  the update code, and old Android checks fewer permissions.
 - A debug build does not update itself. To test an update, build two release
   versions with one key and set `SOUNDMINI_UPDATE_API` to a local server.
 
