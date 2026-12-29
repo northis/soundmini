@@ -1,7 +1,10 @@
 package io.github.northis.soundmini
 
+import android.Manifest
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import android.view.View
@@ -30,6 +33,9 @@ import io.github.northis.soundmini.settings.SettingsActivity
 import io.github.northis.soundmini.settings.Theme
 import io.github.northis.soundmini.settings.background
 import io.github.northis.soundmini.settings.explainBackground
+import io.github.northis.soundmini.update.UpdateState
+import io.github.northis.soundmini.update.Updater
+import io.github.northis.soundmini.update.describe
 import java.util.concurrent.Executors
 
 /** The tracks of a playlist, with the player bar under them. */
@@ -87,18 +93,34 @@ class MainActivity : Screen() {
             app.settings.theme = if (isDark) Theme.LIGHT else Theme.DARK
             recreate()
         }
+        findViewById<View>(R.id.update).setOnClickListener { app.updater.install(this) }
         load(fromDisk = true)
+        if (state == null) playOn(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        playOn(intent)
+    }
+
+    /** The user pressed the notification of a new version that interrupted the music. */
+    private fun playOn(intent: Intent) {
+        if (intent.getBooleanExtra(PLAY_ON, false)) startForegroundService(PlaybackCommands.resume(this))
+        intent.removeExtra(PLAY_ON)
     }
 
     override fun onStart() {
         super.onStart()
         app.playback.observe(showPlayback)
         app.sync.state.observe(showSync)
+        app.updater.state.observe(showUpdate)
+        app.updater.checkIfDue()
     }
 
     override fun onStop() {
         app.playback.remove(showPlayback)
         app.sync.state.remove(showSync)
+        app.updater.state.remove(showUpdate)
         bar.stop()
         super.onStop()
     }
@@ -137,6 +159,7 @@ class MainActivity : Screen() {
                     notice = null
                     showBanner()
                     show(found, playlist, tracks)
+                    askForNotifications()
                     if (app.playback.value.isFrom(playlist)) startService(PlaybackCommands.listChanged(this))
                 }.onFailure(::failed)
             }
@@ -159,6 +182,20 @@ class MainActivity : Screen() {
         if (playlist != null) offerToPlay(playlist.id)
         showPlayback(app.playback.value)
         if (first) scrollToCurrent()
+    }
+
+    /** For the news about versions. The controls of the music do not need it. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (!Updater.isEnabled || app.settings.notificationsAsked) return
+        app.settings.notificationsAsked = true
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+    }
+
+    private val showUpdate: (UpdateState) -> Unit = { state ->
+        val row = findViewById<TextView>(R.id.update)
+        row.visibility = if (state.available == null) View.GONE else View.VISIBLE
+        row.text = describe(state, this)
     }
 
     private fun failed(error: Throwable) {
@@ -185,7 +222,8 @@ class MainActivity : Screen() {
     private fun offerToPlay(playlist: Long) {
         val state = app.playback.value
         if (state?.wanted == true || state?.playlist == playlist || adapter.isEmpty) return
-        stopService(Intent(this, PlaybackService::class.java))
+        // Without a state the service can be loading the list right now.
+        if (state?.active == true) stopService(Intent(this, PlaybackService::class.java))
         val saved = app.settings.position(playlist)
         val track = adapter.tracks.find { it.id == saved?.track }
         app.settings.playlist = playlist
@@ -306,9 +344,14 @@ class MainActivity : Screen() {
     /** The service plays this playlist, so it must know about a change of the list. */
     private fun PlayerState?.isFrom(playlist: Long?) = this != null && active && this.playlist == playlist
 
-    private companion object {
-        const val PLAYLIST = "playlist"
-        const val SORT_GROUP = 1
-        const val SYNC_DONE_SHOWN = 8_000L
+    companion object {
+        private const val PLAYLIST = "playlist"
+        private const val PLAY_ON = "play_on"
+        private const val SORT_GROUP = 1
+        private const val SYNC_DONE_SHOWN = 8_000L
+
+        /** Opens the list, and goes on with the music when [playOn]. */
+        fun intent(context: Context, playOn: Boolean): Intent =
+            Intent(context, MainActivity::class.java).putExtra(PLAY_ON, playOn)
     }
 }

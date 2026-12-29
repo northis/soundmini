@@ -83,6 +83,10 @@
                 style="@style/Setting" />
 
             <TextView
+                android:id="@+id/updates"
+                style="@style/Setting" />
+
+            <TextView
                 android:id="@+id/app_version"
                 style="@style/Setting" />
 

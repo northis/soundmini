@@ -1,8 +1,8 @@
 # Android and Kotlin Rules
 
 Read [the common rules](../AGENTS.md) first. The client follows
-[the plan](../docs/android-client-plan.md): the UI is ready, the signed release and
-the update are not.
+[the plan](../docs/android-client-plan.md): the app is complete, the first
+release is still ahead.
 
 Build with JDK 17 and the Android SDK (`JAVA_HOME`, `ANDROID_HOME`). Run this in
 `android/` before you report a change as done:
@@ -52,13 +52,13 @@ example for caching or gapless playback.
 - Before you add a library, compare the release APK size with and without it.
   Record the difference in the change description.
 - Prefer vector drawables. Do not add native libraries without approval.
-- Add an APK size report to CI together with the first release build.
+- CI fails when the release APK is larger than 1 MB.
 
 ## Files and Code
 
 - Put one main class in one file with the same name. Keep small, closely related
   declarations together, for example a sealed type and its cases.
-- Group packages by feature: `player`, `library`, `login`, `settings`.
+- Group packages by feature: `player`, `library`, `login`, `settings`, `update`.
 - Above 300 lines, look for a split by responsibility. CI does not enforce this.
 - Keep `Activity`, `Service` and `View` classes thin. Put decisions in plain
   Kotlin classes without Android imports.
@@ -90,6 +90,15 @@ example for caching or gapless playback.
 - Encrypt the token with a key from Android Keystore. Exclude it from backups.
 - Never send the token over HTTP. Allow HTTP only for local servers, as the
   Windows player does.
+
+## Release and Update
+
+- `SOUNDMINI_VERSION`, `SOUNDMINI_COMMIT` and `SOUNDMINI_REPO` set the version, the
+  commit and the home of a build. The owner of the repository is a part of the
+  application id. After a release the id and the signing key must not change.
+- The app takes only the asset `soundmini-player-android.apk` and checks its SHA-256.
+- A debug build does not update itself. To test an update, build two release
+  versions with one key and set `SOUNDMINI_UPDATE_API` to a local server.
 
 ## Tests
 

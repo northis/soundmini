@@ -36,3 +36,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build image
         run: docker build -f deploy/docker/Dockerfile -t soundmini:ci .
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - name: Lint, test and build
+        working-directory: android
+        run: ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
+      - name: APK size
+        run: |
+          size=$(stat -c %s android/app/build/outputs/apk/release/app-release.apk)
+          echo "Android APK: $((size / 1024)) KB" >> "$GITHUB_STEP_SUMMARY"
+          # The limit of docs/android-client-plan.md.
+          test "$size" -le 1048576

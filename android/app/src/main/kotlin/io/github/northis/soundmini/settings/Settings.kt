@@ -72,6 +72,21 @@ class Settings(private val store: SharedPreferences) {
         .putString("position:$playlist", "${position.track}:${position.ms}")
         .apply()
 
+    /** The version that a notification was about, or null. */
+    var noticedVersion: String?
+        get() = store.getString("noticed_version", null)
+        set(value) = store.edit().putString("noticed_version", value).apply()
+
+    /** Music played when the update began. */
+    var playedBeforeUpdate: Boolean
+        get() = store.getBoolean("played_before_update", false)
+        set(value) = store.edit().putBoolean("played_before_update", value).apply()
+
+    /** The app asked once for notifications. */
+    var notificationsAsked: Boolean
+        get() = store.getBoolean("notifications_asked", false)
+        set(value) = store.edit().putBoolean("notifications_asked", value).apply()
+
     private companion object {
         const val MB = 1024 * 1024L
     }

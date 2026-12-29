@@ -353,6 +353,7 @@ class PlaybackService : Service() {
                     "alive: playing=${player?.isPlaying}, screen=${power.isInteractive}, doze=${power.isDeviceIdleMode}",
                 )
                 if (player != null) prefetch()
+                app.updater.checkIfDue()
             }
             main.postDelayed(this, TICK)
         }

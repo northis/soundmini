@@ -89,4 +89,17 @@
     <string name="app_version">Player: %1$s</string>
     <string name="server_version">Server: %1$s</string>
     <string name="no_data">no data</string>
+    <string name="updates">Updates</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_to">Update to version %1$s</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Updates: checking…</string>
+    <string name="update_none">Updates: no new version</string>
+    <string name="update_downloading">Downloading the update…</string>
+    <string name="update_allow">Allow Soundmini to install apps, then press the update again.</string>
+    <string name="update_check_failed">Cannot check for updates. Press to try again.</string>
+    <string name="update_download_failed">Cannot download the update. Press to try again.</string>
+    <string name="update_install_failed">Cannot install the update. Press to try again.</string>
+    <string name="updated">Updated to version %1$s</string>
+    <string name="updated_play">Updated to version %1$s. Press to go on with the music.</string>
 </resources>

@@ -15,6 +15,8 @@ import io.github.northis.soundmini.login.TokenStore
 import io.github.northis.soundmini.player.PlaybackService
 import io.github.northis.soundmini.player.PlayerState
 import io.github.northis.soundmini.settings.Settings
+import io.github.northis.soundmini.update.UpdateJob
+import io.github.northis.soundmini.update.Updater
 
 /** Owns what the activity and the playback service share. */
 class App : Application() {
@@ -24,9 +26,15 @@ class App : Application() {
     val cache by lazy { TrackCache(noBackupFilesDir.resolve("cache")) }
     val covers by lazy { Covers(noBackupFilesDir.resolve("covers"), ::api) }
     val sync by lazy { PlaylistSync() }
+    val updater by lazy { Updater(this) }
+
+    /** Screens between onStart and onStop. */
+    var visibleScreens = 0
+    val hasVisibleScreen get() = visibleScreens > 0
 
     /** What plays or can go on. Null: there is nothing yet. */
     val playback = Observed<PlayerState?>(null)
+
     /** Client of the saved server, or null without an address. */
     fun api(): Api? = api(tokens::load)
 
@@ -51,6 +59,7 @@ class App : Application() {
         EventLog.start(noBackupFilesDir.resolve("logs"))
         EventLog.write("start: ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}")
         logLastExit()
+        UpdateJob.schedule(this)
         val system = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             EventLog.write("crash: ${error.stackTraceToString()}")

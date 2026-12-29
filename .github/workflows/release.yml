@@ -102,9 +102,50 @@ jobs:
           name: ${{ matrix.artifact }}-${{ matrix.target }}
           path: dist/*
 
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      # A new key in each build would break the updates, so there is no temporary one.
+      - name: No signing key
+        if: env.ANDROID_KEYSTORE_BASE64 == ''
+        run: echo "::warning::The release has no Android app. Add the secret ANDROID_KEYSTORE_BASE64, see README.md."
+      - uses: actions/checkout@v4
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+      - uses: actions/setup-java@v4
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Test and build
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        working-directory: android
+        env:
+          SOUNDMINI_COMMIT: ${{ github.sha }}
+          SOUNDMINI_VERSION: ${{ needs.version.outputs.version }}
+          SOUNDMINI_REPO: ${{ github.repository }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/soundmini.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          base64 -di <<< "$ANDROID_KEYSTORE_BASE64" > "$ANDROID_KEYSTORE_FILE"
+          # The configuration cache would write the password to the disk.
+          ./gradlew --no-configuration-cache testDebugUnitTest assembleRelease
+          rm "$ANDROID_KEYSTORE_FILE"
+          mkdir -p ../dist
+          # The app updates itself from this asset name.
+          cp app/build/outputs/apk/release/app-release.apk ../dist/soundmini-player-android.apk
+      - uses: actions/upload-artifact@v4
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        with:
+          name: soundmini-player-android
+          path: dist/*
+
   release:
     # After the image: `soundmini update` pulls it as soon as the release exists.
-    needs: [version, build, docker]
+    needs: [version, build, android, docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -137,7 +178,11 @@ jobs:
         run: |
           set -euo pipefail
           mb() { stat -c %s "dist/soundmini-$1-installer-x86_64-pc-windows-msvc.exe" | awk '{printf "%.1f MB", $1 / 1048576}'; }
-          printf '{"host": "%s", "player": "%s"}\n' "$(mb host)" "$(mb player)" > docs/installer-size.json
+          android=""
+          if [ -f dist/soundmini-player-android.apk ]; then
+            android=$(stat -c %s dist/soundmini-player-android.apk | awk '{printf ", \"android\": \"%.1f MB\"", $1 / 1048576}')
+          fi
+          printf '{"host": "%s", "player": "%s"%s}\n' "$(mb host)" "$(mb player)" "$android" > docs/installer-size.json
           git add docs/installer-size.json
           git commit -m "chore: release post-commit (installer size)" || true
       - name: Remove the consumed release notes

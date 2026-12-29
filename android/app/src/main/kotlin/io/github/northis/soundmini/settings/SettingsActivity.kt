@@ -16,6 +16,9 @@ import io.github.northis.soundmini.api.ServerVersion
 import io.github.northis.soundmini.log.EventLog
 import io.github.northis.soundmini.login.LoginActivity
 import io.github.northis.soundmini.login.emailOf
+import io.github.northis.soundmini.update.UpdateState
+import io.github.northis.soundmini.update.Updater
+import io.github.northis.soundmini.update.describe
 import java.io.IOException
 import java.time.LocalDate
 import java.util.concurrent.Executors
@@ -48,6 +51,23 @@ class SettingsActivity : Screen() {
         }
         showServerVersion(null)
         showLogin()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        app.updater.state.observe(showUpdate)
+    }
+
+    override fun onStop() {
+        app.updater.state.remove(showUpdate)
+        super.onStop()
+    }
+
+    private val showUpdate: (UpdateState) -> Unit = { state ->
+        row(R.id.updates, describe(state, this)) {
+            if (state.available == null) app.updater.check() else app.updater.install(this)
+        }
+        findViewById<View>(R.id.updates).visibility = if (Updater.isEnabled) View.VISIBLE else View.GONE
     }
 
     override fun onResume() {

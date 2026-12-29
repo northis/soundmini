@@ -85,4 +85,17 @@
     <string name="app_version">Плеер: %1$s</string>
     <string name="server_version">Сервер: %1$s</string>
     <string name="no_data">нет данных</string>
+    <string name="updates">Обновления</string>
+    <string name="update_available">Есть версия %1$s</string>
+    <string name="update_to">Обновить до версии %1$s</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_checking">Обновления: проверка…</string>
+    <string name="update_none">Обновления: новых версий нет</string>
+    <string name="update_downloading">Скачиваем обновление…</string>
+    <string name="update_allow">Разрешите Soundmini устанавливать приложения, затем нажмите на обновление ещё раз.</string>
+    <string name="update_check_failed">Не удалось проверить обновления. Нажмите, чтобы повторить.</string>
+    <string name="update_download_failed">Не удалось скачать обновление. Нажмите, чтобы повторить.</string>
+    <string name="update_install_failed">Не удалось установить обновление. Нажмите, чтобы повторить.</string>
+    <string name="updated">Установлена версия %1$s</string>
+    <string name="updated_play">Установлена версия %1$s. Нажмите, чтобы продолжить музыку.</string>
 </resources>

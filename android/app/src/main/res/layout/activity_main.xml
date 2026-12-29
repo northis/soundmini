@@ -60,6 +60,20 @@
 
     <View style="@style/Divider" />
 
+    <TextView
+        android:id="@+id/update"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:background="@drawable/update"
+        android:gravity="center"
+        android:minHeight="48dp"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:textColor="@color/accent"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/banner"
         android:layout_width="match_parent"

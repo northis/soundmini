@@ -19,7 +19,7 @@ crates/
   desktop/    # Windows player `soundmini-player`: Direct2D UI, rodio audio;
               # `locales/` has the interface texts, one JSON file per language
   ytmusic/    # YouTube Music search and download through yt-dlp
-android/      # Android client in Kotlin, in development: a trial app for now
+android/      # Android client in Kotlin
 static/       # PWA: plain JavaScript, CSS and HTML, no build step
 deploy/docker/  # Dockerfile and compose files
 docs/         # Requirements and images

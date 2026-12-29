@@ -16,6 +16,7 @@
   <a href="https://github.com/northis/soundmini/releases/latest"><img src="https://img.shields.io/github/v/release/northis/soundmini?label=release&color=7c3aed" alt="Latest release" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-host-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=host&label=host&labelColor=2e1065&color=facc15" alt="Download the host installer" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=player&label=win%20player&labelColor=2e1065&color=facc15" alt="Download the Windows player installer" /></a>
+  <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-android.apk"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=android&label=android&labelColor=2e1065&color=facc15" alt="Download the Android player" /></a>
   <a href="https://github.com/northis/soundmini/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/northis/soundmini/ci.yml?branch=master&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/northis/soundmini?color=7c3aed" alt="License: MIT" /></a>
 </p>
@@ -25,7 +26,7 @@
 </p>
 
 Soundmini plays the music folders of your computer or home server in a browser
-and in a Windows app. Each folder is a playlist. The server is one Docker
+and in apps for Windows and Android. Each folder is a playlist. The server is one Docker
 container: it needs no account, no domain and no login in a network that you
 trust.
 
@@ -38,7 +39,7 @@ trust.
   lookup.
 - ZIP backups and snapshots.
 - One command updates both the utility and the container image.
-- All components are native Rust binaries: the server image is ~139 MB and runs
+- The server, the utility and the Windows player are native Rust binaries: the server image is ~139 MB and runs
   with no Python, no `yt-dlp` and no `ffmpeg` inside the container.
 
 ## Quick start
@@ -134,6 +135,31 @@ log off.
 If the program is already installed, its installer compares the versions. For
 the same version it offers to start the installed copy. For an older version it
 offers to update or remove it. The host installer does the same.
+
+## Android player
+
+Soundmini for Android plays with the screen off and keeps the played tracks on the
+phone. You need Android 10 or newer.
+
+1. Download
+   [`soundmini-player-android.apk`](https://github.com/northis/soundmini/releases/latest/download/soundmini-player-android.apk)
+   on the phone and open it. Android asks once to allow the installation from the
+   browser.
+2. Enter the address of your server, as in the Windows player. If Cloudflare Access
+   protects the server, the login opens in the browser. The app keeps the token
+   encrypted with a key from Android Keystore.
+3. Select a playlist and play. When the app asks for the work in the background,
+   allow it: without it Android can stop the music.
+
+Some phones close apps by their own rules. If the music stops with the screen off,
+see [dontkillmyapp.com](https://dontkillmyapp.com/).
+
+The app looks for a new version on GitHub, also while it is closed. The launcher
+can then show a dot on the icon, and an update line appears over the track list.
+The app downloads the new version by itself, and Android asks you to confirm it.
+
+The settings have the theme, the language, the size limit of the cache and the
+event log.
 
 ## Import from Yandex Music
 
@@ -241,6 +267,27 @@ cargo test --workspace
 ```
 
 Releases run from `.github/workflows/release.yml`: tests, Windows and Linux
-binaries in a GitHub Release, and the image in ghcr.
+binaries and the Android app in a GitHub Release, and the image in ghcr.
+
+### Android app in a fork
+
+To build the app on your computer, use the commands from
+[android/AGENTS.md](android/AGENTS.md). A release needs your own signing key:
+
+1. Create the key. `keytool` is a part of any JDK and asks for a new password:
+
+   ```bash
+   keytool -genkeypair -keystore soundmini.p12 -storetype PKCS12 -alias soundmini -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=soundmini"
+   ```
+
+2. Add two secrets to the repository on GitHub: `ANDROID_KEYSTORE_BASE64` with the
+   file in Base64 and `ANDROID_KEYSTORE_PASSWORD` with the password.
+3. Keep the file and the password outside the repository. Without them you cannot
+   update an installed app.
+
+Without the secrets the release has no Android app. The app gets its id from the
+owner of the repository: `io.github.<owner>.soundmini`. It can be installed next to
+the original one and updates itself from the releases of the fork. For Android, a
+new owner name means a new app.
 
 Soundmini is available under the [MIT License](LICENSE).

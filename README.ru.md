@@ -16,6 +16,7 @@
   <a href="https://github.com/northis/soundmini/releases/latest"><img src="https://img.shields.io/github/v/release/northis/soundmini?label=release&color=7c3aed" alt="Latest release" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-host-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=host&label=host&labelColor=2e1065&color=facc15" alt="Download the host installer" /></a>
   <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-installer-x86_64-pc-windows-msvc.exe"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=player&label=win%20player&labelColor=2e1065&color=facc15" alt="Download the Windows player installer" /></a>
+  <a href="https://github.com/northis/soundmini/releases/latest/download/soundmini-player-android.apk"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fnorthis%2Fsoundmini%2Fmaster%2Fdocs%2Finstaller-size.json&query=android&label=android&labelColor=2e1065&color=facc15" alt="Download the Android player" /></a>
   <a href="https://github.com/northis/soundmini/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/northis/soundmini/ci.yml?branch=master&label=CI" alt="CI status" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/northis/soundmini?color=7c3aed" alt="License: MIT" /></a>
 </p>
@@ -25,8 +26,8 @@
 </p>
 
 Soundmini играет музыку из папок вашего компьютера или домашнего сервера в
-браузере и в приложении для Windows. Каждая папка — это плейлист. Сервер — один
-контейнер Docker: в доверенной сети ему не нужны ни аккаунты, ни домен, ни вход.
+браузере и в приложениях для Windows и Android. Каждая папка — это плейлист.
+Сервер — один контейнер Docker: в доверенной сети ему не нужны ни аккаунты, ни домен, ни вход.
 
 ## Возможности
 
@@ -37,7 +38,7 @@ Soundmini играет музыку из папок вашего компьют�
   обложек и текстов.
 - Резервные копии в ZIP и снимки.
 - Одна команда обновляет и утилиту, и образ контейнера.
-- Все части — нативные программы на Rust: образ сервера занимает около 139 МБ,
+- Сервер, утилита и плеер для Windows — нативные программы на Rust: образ сервера занимает около 139 МБ,
   внутри нет Python, `yt-dlp` и `ffmpeg`.
 
 ## Быстрый старт
@@ -133,6 +134,30 @@ Soundmini Player — нативное приложение для Windows. Ем�
 Если программа уже установлена, установщик сравнивает версии. Ту же версию он
 предлагает запустить, более старую — обновить или удалить. Установщик хостовой
 утилиты делает так же.
+
+## Плеер для Android
+
+Soundmini для Android играет с выключенным экраном и хранит прослушанные треки на
+телефоне. Нужен Android 10 или новее.
+
+1. Скачайте на телефон
+   [`soundmini-player-android.apk`](https://github.com/northis/soundmini/releases/latest/download/soundmini-player-android.apk)
+   и откройте его. Android один раз попросит разрешить установку из браузера.
+2. Введите адрес сервера, как в плеере для Windows. Если сервер закрыт через
+   Cloudflare Access, вход откроется в браузере. Приложение хранит токен,
+   зашифрованный ключом из Android Keystore.
+3. Выберите плейлист и слушайте. Когда приложение попросит разрешить работу в
+   фоне, согласитесь: иначе Android может остановить музыку.
+
+Некоторые телефоны закрывают приложения по своим правилам. Если музыка
+останавливается с выключенным экраном, посмотрите
+[dontkillmyapp.com](https://dontkillmyapp.com/).
+
+Приложение ищет новую версию на GitHub, даже когда оно закрыто. Тогда лаунчер
+может показать точку на иконке, а над списком треков появится строка обновления.
+Приложение само скачает новую версию, а Android попросит подтвердить установку.
+
+В настройках есть тема, язык, лимит кэша и журнал событий.
 
 ## Импорт из Яндекс Музыки
 
@@ -238,6 +263,27 @@ cargo test --workspace
 ```
 
 Релизы собирает `.github/workflows/release.yml`: тесты, программы для Windows и
-Linux в GitHub Release и образ в ghcr.
+Linux и приложение для Android в GitHub Release, образ в ghcr.
+
+### Приложение для Android в форке
+
+Команды для сборки на своём компьютере есть в
+[android/AGENTS.md](android/AGENTS.md). Для релиза нужен собственный ключ подписи:
+
+1. Создайте ключ. `keytool` входит в любой JDK и спросит новый пароль:
+
+   ```bash
+   keytool -genkeypair -keystore soundmini.p12 -storetype PKCS12 -alias soundmini -keyalg RSA -keysize 4096 -validity 10950 -dname "CN=soundmini"
+   ```
+
+2. Добавьте в репозиторий на GitHub два секрета: `ANDROID_KEYSTORE_BASE64` с
+   файлом в Base64 и `ANDROID_KEYSTORE_PASSWORD` с паролем.
+3. Храните файл и пароль вне репозитория. Без них обновить установленное
+   приложение нельзя.
+
+Без секретов релиз выйдет без приложения для Android. Имя пакета строится из
+владельца репозитория: `io.github.<владелец>.soundmini`. Такое приложение ставится
+рядом с исходным и обновляется из релизов форка. Если имя владельца изменится, для
+Android это будет другое приложение.
 
 Soundmini распространяется по [лицензии MIT](LICENSE).

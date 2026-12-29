@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The bass clef of static/favicon.svg, for the notification and the launcher icon. -->
+<!-- The bass clef of static/favicon.svg, for the notification and the launcher icon.
+     The size matters: the system draws the icon in it before it scales the result. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
-    android:height="24dp"
+    android:width="108dp"
+    android:height="108dp"
     android:viewportWidth="1024"
     android:viewportHeight="1024">
     <group

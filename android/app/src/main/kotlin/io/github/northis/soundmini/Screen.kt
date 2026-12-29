@@ -25,8 +25,14 @@ abstract class Screen : Activity() {
 
     override fun onStart() {
         super.onStart()
+        app.visibleScreens++
         // Another screen changed the theme or the language.
         if (look != app.settings.look()) recreate()
+    }
+
+    override fun onStop() {
+        app.visibleScreens--
+        super.onStop()
     }
 
     override fun setContentView(layout: Int) {
