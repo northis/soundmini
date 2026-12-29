@@ -270,19 +270,20 @@ fn check_status(response: &reqwest::blocking::Response) -> Result<()> {
     Ok(())
 }
 
-/// Where the cached audio of a track lives on disk.
+/// Where the cached audio of a track lives on disk. The URL names the track and
+/// the version of its file; the id alone repeats on another server.
 pub fn cache_path(track: &Track) -> Result<PathBuf> {
-    let dir = crate::paths::cache_dir()?;
-    let id = track.id;
-    // Keep the extension from the audio_url query if present, else `.audio`.
-    let ext = track
-        .audio_url
-        .split('?')
-        .next()
-        .and_then(|p| p.rsplit('.').next())
-        .filter(|e| matches!(*e, "mp3" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wav"))
-        .unwrap_or("audio");
-    Ok(dir.join(format!("{id}.{ext}")))
+    let name = url_file_name(&track.audio_url);
+    Ok(crate::paths::cache_dir()?.join(format!("{name}.audio")))
+}
+
+/// A server URL as a file name without an extension.
+pub fn url_file_name(url: &str) -> String {
+    let name: String = url
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    name.trim_matches('_').to_string()
 }
 
 /// Sum of file sizes under the cache directory, in bytes.
@@ -383,13 +384,16 @@ mod tests {
     }
 
     #[test]
-    fn cache_path_has_a_stable_name_per_track() {
-        let track = Track {
-            id: 7,
-            audio_url: "/api/playlists/1/tracks/7/audio?v=abc".into(),
-            ..Default::default()
+    fn another_file_with_the_same_track_id_gets_another_cache_path() {
+        let path = |version: &str| {
+            let track = Track {
+                id: 7,
+                audio_url: format!("/api/playlists/1/tracks/7/audio?v={version}"),
+                ..Default::default()
+            };
+            cache_path(&track).unwrap()
         };
-        let path = cache_path(&track).unwrap();
-        assert!(path.ends_with("7.audio"), "{path:?}");
+        assert_ne!(path("1f-abc"), path("1f-abd"));
+        assert!(path("1f-abc").ends_with("api_playlists_1_tracks_7_audio_v_1f_abc.audio"));
     }
 }

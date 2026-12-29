@@ -1,7 +1,7 @@
 //! Track covers: loaded and scaled on background threads, kept in memory for
 //! the UI. Only thumbnails go to disk, the originals can be megabytes each.
 
-use crate::api::Api;
+use crate::api::{url_file_name, Api};
 use crate::config::Config;
 use anyhow::Result;
 use image::imageops::FilterType;
@@ -118,11 +118,7 @@ pub fn load(api: &Api, config: &Config, url: &str, kind: Kind) -> Result<CoverIm
 
 /// The URL names the track and the version of its cover.
 fn thumb_file(dir: &Path, url: &str) -> PathBuf {
-    let name: String = url
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    dir.join(format!("{}.jpg", name.trim_matches('_')))
+    dir.join(format!("{}.jpg", url_file_name(url)))
 }
 
 /// Cut the corners with a radius of *ratio* of the side.

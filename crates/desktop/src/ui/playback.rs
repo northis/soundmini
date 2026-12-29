@@ -30,8 +30,10 @@ impl App {
     pub(super) fn seek_to(&mut self, at: f64) {
         let Some(track) = self.current() else { return };
         let at = at.clamp(0.0, self.duration());
-        if self.player.is_loaded() {
-            self.player.seek(self.cache_path_for(&track), at);
+        let cached = self.cache_path_for(&track);
+        // The cache was cleared, or the server has a new version of the file.
+        if self.player.is_loaded() && cached.is_file() {
+            self.player.seek(cached, at);
         } else {
             self.play_track(track.id, at);
         }
