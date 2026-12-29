@@ -66,6 +66,7 @@
   "library.failed": "Не удалось загрузить библиотеку",
   "library.sort_title": "Название",
   "library.sort_artist": "Исполнитель",
+  "library.to_current": "К текущему",
 
   "column.title": "Название",
   "column.album": "Альбом",

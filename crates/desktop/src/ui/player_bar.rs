@@ -24,6 +24,13 @@ impl App {
         let cover = Rect::new(16.0, top + 12.0, 16.0 + 60.0, top + 12.0 + 60.0);
         let track = self.current().unwrap_or_default();
         self.draw_cover(p, &track, Kind::Thumb, cover);
+        if self.current().is_some() {
+            let state = self.control_state("cover", true);
+            if matches!(state, widgets::State::Hover | widgets::State::Pressed) {
+                self.paint.stroke_round(cover, 7.0, p.accent, 1.0);
+            }
+            self.layout.buttons.insert("cover", cover);
+        }
         let info_l = cover.r + 14.0;
         let (title, artist) = self
             .current()

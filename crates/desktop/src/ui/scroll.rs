@@ -3,9 +3,11 @@
 use super::playlist_menu::MENU_ROW_H;
 use super::track_list::ROW_H;
 use super::App;
+use crate::i18n::t;
 use crate::paint::Rect;
 use crate::theme::Palette;
 use crate::widgets;
+use crate::widgets::Variant;
 
 pub(super) const SCROLLBAR_W: f32 = 12.0;
 
@@ -19,7 +21,35 @@ fn thumb_rect(view: Rect, content_h: f32, scroll: f32) -> Option<Rect> {
     Some(Rect::new(view.r - SCROLLBAR_W, t, view.r, t + h))
 }
 
+/// Is the whole row on the screen? The tolerance covers the rounding at the
+/// end of a long list.
+fn is_row_visible(row: usize, scroll: f32, view_h: f32) -> bool {
+    let top = row as f32 * ROW_H - scroll;
+    top >= -1.0 && top + ROW_H <= view_h + 1.0
+}
+
 impl App {
+    /// Bring the current track to the middle of the list.
+    pub(super) fn scroll_to_current(&mut self) {
+        if let Some(row) = self.catalog.row_of(self.player.track()) {
+            let above = (self.layout.list.h() - ROW_H) / 2.0;
+            self.scroll_to(false, row as f32 * ROW_H - above);
+        }
+    }
+
+    /// The button over the list while the current track is out of view.
+    pub(super) fn draw_jump_button(&mut self, p: Palette) {
+        let list = self.layout.list;
+        let row = self.catalog.row_of(self.player.track());
+        if row.is_none_or(|row| is_row_visible(row, self.scroll, list.h())) {
+            return;
+        }
+        let label = t("library.to_current");
+        let (r, b) = (list.r - 16.0, list.b - 14.0);
+        let rect = Rect::new(r - self.label_width(label), b - 30.0, r, b);
+        self.draw_button("jump", rect, label, (Variant::Default, 12.0), true, p);
+    }
+
     /// Visible area, content height and scroll position of the playlist menu
     /// or of the track list.
     pub(super) fn scroll_view(&self, in_menu: bool) -> (Rect, f32, f32) {
@@ -83,6 +113,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_is_visible_only_as_a_whole() {
+        assert!(is_row_visible(2, 2.0 * ROW_H, 3.0 * ROW_H));
+        assert!(is_row_visible(4, 2.0 * ROW_H, 3.0 * ROW_H));
+        assert!(!is_row_visible(2, 2.5 * ROW_H, 3.0 * ROW_H));
+        assert!(!is_row_visible(5, 2.5 * ROW_H, 3.0 * ROW_H));
+        // The last row of a long list that is scrolled to its end.
+        let (rows, view_h) = (50_000, 500.3);
+        let end = rows as f32 * ROW_H - view_h;
+        assert!(is_row_visible(rows - 1, end, view_h));
+    }
 
     #[test]
     fn the_scroll_thumb_stays_inside_the_view() {

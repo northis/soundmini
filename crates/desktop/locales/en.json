@@ -66,6 +66,7 @@
   "library.failed": "Cannot load the library",
   "library.sort_title": "Title",
   "library.sort_artist": "Artist",
+  "library.to_current": "To the current track",
 
   "column.title": "Title",
   "column.album": "Album",

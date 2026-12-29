@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.view.Menu
 import android.view.View
+import android.widget.AbsListView
 import android.widget.ImageButton
 import android.widget.ListView
 import android.widget.PopupMenu
@@ -73,6 +74,16 @@ class MainActivity : Screen() {
         list.emptyView = findViewById(R.id.empty)
         list.adapter = adapter
         list.setOnItemClickListener { _, _, row, _ -> press(adapter.tracks[row]) }
+        val jump = findViewById<View>(R.id.jump)
+        jump.setOnClickListener { scrollToCurrent() }
+        list.setOnScrollListener(object : AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
+
+            // The list calls this also after each change of its rows.
+            override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                jump.visibility = if (isCurrentHidden()) View.VISIBLE else View.INVISIBLE
+            }
+        })
         bar = PlayerBar(findViewById(R.id.player_bar), app)
         banner = Banner(findViewById(R.id.banner)) {
             notice = null
@@ -235,9 +246,22 @@ class MainActivity : Screen() {
     }
 
     private fun scrollToCurrent() {
-        val row = adapter.tracks.indexOfFirst { it.id == adapter.current }
-        if (row > 0) list.setSelectionFromTop(row, resources.displayMetrics.heightPixels / 4)
+        val row = currentRow()
+        if (row < 0) return
+        // Stops a fling, which would carry the list away again.
+        list.smoothScrollBy(0, 0)
+        list.setSelectionFromTop(row, resources.displayMetrics.heightPixels / 4)
     }
+
+    /** The current track is in the list, but not fully on the screen. */
+    private fun isCurrentHidden(): Boolean {
+        val row = currentRow()
+        if (row < 0) return false
+        val view = list.getChildAt(row - list.firstVisiblePosition) ?: return true
+        return view.top < 0 || view.bottom > list.height
+    }
+
+    private fun currentRow() = adapter.tracks.indexOfFirst { it.id == adapter.current }
 
     private val showPlayback: (PlayerState?) -> Unit = { state ->
         bar.show(state)
@@ -331,6 +355,7 @@ class MainActivity : Screen() {
                 settings.sortBy = SortBy.entries[item.itemId]
             }
             adapter.tracks = inOrder(adapter.tracks)
+            scrollToCurrent()
             if (app.playback.value.isFrom(opened)) startService(PlaybackCommands.listChanged(this))
             true
         }

@@ -18,6 +18,7 @@
     <string name="retry">Повторить</string>
     <string name="cached">Скачан</string>
     <string name="current_track">Текущий трек</string>
+    <string name="to_current">К текущему</string>
     <string name="choose_playlist">Выбрать плейлист</string>
     <string name="refresh">Обновить список</string>
     <string name="sort">Сортировка</string>

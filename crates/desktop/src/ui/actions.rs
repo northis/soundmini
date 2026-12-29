@@ -96,7 +96,9 @@ impl App {
                     }
                 }
             }
+            "jump" => self.scroll_to_current(),
             "preview" => self.preview_open = false,
+            "cover" => self.preview_open = !self.preview_open,
             "prev" => self.next_track(-1),
             "play" => self.toggle_play(),
             "next" => self.next_track(1),

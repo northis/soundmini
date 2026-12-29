@@ -79,6 +79,7 @@ impl App {
     pub(super) fn rebuild_sorted(&mut self) {
         let asc = self.config.sort_dir != "desc";
         self.catalog.sort(&self.config.sort, asc);
+        self.scroll_to_current();
     }
 
     /// Restore the current track/position remembered for this playlist.
@@ -254,6 +255,7 @@ impl App {
         self.layout.list = Rect::new(0.0, list_top, w, list_bottom);
         self.paint.fill_rect(self.layout.list, p.bg);
         self.draw_rows(p, columns);
+        self.draw_jump_button(p);
         match self.current().filter(|_| self.preview_open) {
             Some(track) => self.draw_preview(p, &track, h),
             None => self.preview_open = false,
@@ -273,8 +275,8 @@ impl App {
         let _ = size;
     }
 
-    /// Width of a top bar button with a text label.
-    fn label_width(&self, label: &str) -> f32 {
+    /// Width of a button with a text label.
+    pub(super) fn label_width(&self, label: &str) -> f32 {
         let weight = DWRITE_FONT_WEIGHT_SEMI_BOLD;
         self.paint.measure_text(label, 12.0, weight) + 24.0
     }

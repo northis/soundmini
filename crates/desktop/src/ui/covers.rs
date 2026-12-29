@@ -15,9 +15,9 @@ use windows::Win32::Graphics::DirectWrite::{
 impl App {
     /// The cover of the current track over the list, as in the PWA.
     pub(super) fn draw_preview(&mut self, p: Palette, track: &Track, window_h: f32) {
-        // Modal for the list: its rows and scroll bar do not react.
+        // Modal for the list: its controls do not react.
         let controls = &mut self.layout.buttons.0;
-        controls.retain(|(id, _)| !matches!(*id, "tracks" | "scrollbar"));
+        controls.retain(|(id, _)| !matches!(*id, "tracks" | "scrollbar" | "jump"));
         let list = self.layout.list;
         let center = (list.l + list.r) / 2.0;
         self.paint.push_clip(list);

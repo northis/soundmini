@@ -22,6 +22,7 @@
     <string name="retry">Try again</string>
     <string name="cached">Downloaded</string>
     <string name="current_track">Current track</string>
+    <string name="to_current">To the current track</string>
     <string name="choose_playlist">Choose a playlist</string>
     <string name="refresh">Refresh the list</string>
     <string name="sort">Sort</string>

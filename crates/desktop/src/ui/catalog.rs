@@ -90,7 +90,7 @@ impl Catalog {
         self.tracks.iter().find(|track| track.id == id)
     }
 
-    fn row_of(&self, id: Option<i64>) -> Option<usize> {
+    pub(super) fn row_of(&self, id: Option<i64>) -> Option<usize> {
         self.order
             .iter()
             .position(|&i| Some(self.tracks[i].id) == id)
