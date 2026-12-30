@@ -34,5 +34,11 @@ services:
       - "{{DATA_DIR}}:/app/data"
     security_opt:
       - no-new-privileges:true
+    # The request log must not fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     stop_grace_period: 10s
 {{SECRETS_TOP}}

@@ -28,7 +28,7 @@ the external guides:
 ## Dependencies Between Crates
 
 ```text
-server  -> core
+server  -> core, platform
 cli     -> core, ytmusic, platform
 core    -> ytmusic, platform
 ytmusic -> platform

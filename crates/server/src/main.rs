@@ -4,6 +4,7 @@ mod app_login;
 mod audio;
 mod covers;
 mod library;
+mod request_log;
 mod response;
 mod service;
 mod state;
@@ -26,6 +27,7 @@ use soundmini_core::covers::CoverCache;
 use soundmini_core::db::LibraryStore;
 use soundmini_core::library::LibraryScanner;
 use soundmini_core::settings::WebSettings;
+use soundmini_platform::os_error::english;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -69,6 +71,8 @@ fn router(state: Arc<AppState>) -> Router {
         )
         .layer(middleware::from_fn(write_guard::require_write_middleware))
         .fallback(fallback)
+        // The last layer is the outer one: it also sees refused and unknown requests.
+        .layer(middleware::from_fn(request_log::log_request))
         .with_state(state)
 }
 
@@ -115,16 +119,7 @@ async fn main() -> Result<()> {
             (true, false) => "YANDEX_TOKEN is not set".to_string(),
         }
     );
-    eprintln!(
-        "Library reconciled: {} playlists, {} tracks (+{} ~{} -{} ={}) in {:.2}s",
-        report.playlists,
-        report.tracks,
-        report.added,
-        report.updated,
-        report.removed,
-        report.unchanged,
-        report.elapsed_s
-    );
+    library::log_report(&report);
     let sync_available = config.yandex_token.is_some() && config.playlist_url.is_some();
     let state = Arc::new(AppState {
         settings: settings.clone(),
@@ -140,6 +135,15 @@ async fn main() -> Result<()> {
     let addr: SocketAddr = format!("{}:{}", settings.host, settings.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!("Listening on http://{addr}");
+    if state.store.expire_old_tags()? {
+        // After the port is open: `soundmini update` rolls back a slow start.
+        eprintln!("Reading the tags of all tracks again in the background");
+        let scanner = state.scanner.clone();
+        tokio::task::spawn_blocking(move || match scanner.reconcile(false, false) {
+            Ok(report) => library::log_report(&report),
+            Err(err) => eprintln!("Library scan failed: {}", english(err.as_ref())),
+        });
+    }
     axum::serve(listener, router(state)).await?;
     Ok(())
 }

@@ -62,6 +62,17 @@ fn track_json(playlist_id: i64, t: &TrackRow) -> Value {
     })
 }
 
+/// Write the result of a scan and all its warnings to the log.
+pub(crate) fn log_report(r: &ScanReport) {
+    eprintln!(
+        "Library reconciled: {} playlists, {} tracks (+{} ~{} -{} ={}) in {:.2}s",
+        r.playlists, r.tracks, r.added, r.updated, r.removed, r.unchanged, r.elapsed_s
+    );
+    for warning in &r.warnings {
+        eprintln!("Library scan warning: {warning}");
+    }
+}
+
 fn report_json(r: &ScanReport) -> Value {
     json!({
         "playlists": r.playlists,
@@ -161,6 +172,7 @@ pub(crate) async fn refresh(
     let scanner = state.scanner.clone();
     match tokio::task::spawn_blocking(move || scanner.reconcile(force, covers)).await {
         Ok(Ok(report)) => {
+            log_report(&report);
             Json(json!({ "ok": true, "report": report_json(&report) })).into_response()
         }
         Ok(Err(err)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
@@ -191,6 +203,7 @@ pub(crate) async fn refresh_playlist(
         .await
     {
         Ok(Ok(report)) => {
+            log_report(&report);
             Json(json!({ "ok": true, "report": report_json(&report) })).into_response()
         }
         Ok(Err(err)) => error_response(StatusCode::NOT_FOUND, err.to_string()),

@@ -7,7 +7,9 @@ use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
+use soundmini_platform::os_error::english;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn parse_range(header_value: Option<&str>, size: i64) -> Result<Option<(i64, i64)>, ()> {
@@ -69,7 +71,10 @@ pub(crate) async fn audio(
     };
     let meta = match std::fs::metadata(&path) {
         Ok(m) => m,
-        Err(_) => return error_response(StatusCode::NOT_FOUND, "Track is missing on disk"),
+        Err(err) => {
+            log_file_error(&path, &err);
+            return error_response(StatusCode::NOT_FOUND, "Track is missing on disk");
+        }
     };
     let size = meta.len() as i64;
     let mtime_ns = meta
@@ -195,42 +200,53 @@ pub(crate) async fn audio(
     use tokio::io::AsyncSeekExt;
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(f) => f,
-        Err(_) => return error_response(StatusCode::NOT_FOUND, "Track is missing on disk"),
+        Err(err) => {
+            log_file_error(&path, &err);
+            return error_response(StatusCode::NOT_FOUND, "Track is missing on disk");
+        }
     };
-    if file
-        .seek(std::io::SeekFrom::Start(start as u64))
-        .await
-        .is_err()
-    {
+    if let Err(err) = file.seek(std::io::SeekFrom::Start(start as u64)).await {
+        log_file_error(&path, &err);
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "seek failed");
     }
-    let stream = async_stream(file, length);
+    let stream = async_stream(file, length, path);
     *response.body_mut() = Body::from_stream(stream);
     response
+}
+
+fn log_file_error(path: &Path, err: &std::io::Error) {
+    eprintln!("Cannot read {}: {}", path.display(), english(err));
 }
 
 fn async_stream(
     file: tokio::fs::File,
     length: i64,
+    path: PathBuf,
 ) -> impl futures_core::Stream<Item = Result<bytes::Bytes, std::io::Error>> {
-    let initial = Some((file, length));
+    let initial = Some((file, length, path));
     futures_util::stream::unfold(initial, |state| async move {
-        let (mut file, remaining) = state?;
+        let (mut file, remaining, path) = state?;
         if remaining <= 0 {
             return None;
         }
         let mut buf = vec![0u8; remaining.min(64 * 1024) as usize];
         use tokio::io::AsyncReadExt;
         match file.read(&mut buf).await {
-            Ok(0) => None,
+            Ok(0) => {
+                eprintln!("{} ended {remaining} bytes too early", path.display());
+                None
+            }
             Ok(n) => {
                 buf.truncate(n);
                 Some((
                     Ok(bytes::Bytes::from(buf)),
-                    Some((file, remaining - n as i64)),
+                    Some((file, remaining - n as i64, path)),
                 ))
             }
-            Err(err) => Some((Err(err), None)),
+            Err(err) => {
+                log_file_error(&path, &err);
+                Some((Err(err), None))
+            }
         }
     })
 }

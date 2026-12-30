@@ -1,6 +1,6 @@
 //! Import from Yandex Music: start and progress.
 
-use crate::library::playlist_or_404;
+use crate::library::{log_report, playlist_or_404};
 use crate::response::{error_response, json_no_store};
 use crate::state::AppState;
 use axum::extract::State;
@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use soundmini_core::sync::{run_sync, SyncProgress};
+use soundmini_platform::os_error::english;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -68,6 +69,7 @@ pub(crate) async fn start_sync(
         finished_at: None,
     };
     state.jobs.lock().unwrap().insert(id, job.clone());
+    eprintln!("Sync of playlist {:?} started", playlist.name);
     let state_clone = state.clone();
     tokio::spawn(async move {
         let jobs = state_clone.jobs.clone();
@@ -93,9 +95,23 @@ pub(crate) async fn start_sync(
         let outcome = run_sync(&config, false, None, Some(progress)).await;
         match outcome {
             Ok(result) => {
-                let _ = state_clone.store.record_sync(id, "ok", None);
+                eprintln!(
+                    "Sync of playlist {:?} done: new {}, added {}, failed {}, limit reached: {}",
+                    playlist.name,
+                    result.total_new,
+                    result.added,
+                    result.failed,
+                    result.limit_reached
+                );
+                if let Err(err) = state_clone.store.record_sync(id, "ok", None) {
+                    eprintln!("Cannot save the sync status: {err}");
+                }
                 let scanner = state_clone.scanner.clone();
-                let _ = tokio::task::spawn_blocking(move || scanner.reconcile(false, false)).await;
+                match tokio::task::spawn_blocking(move || scanner.reconcile(false, false)).await {
+                    Ok(Ok(report)) => log_report(&report),
+                    Ok(Err(err)) => eprintln!("Library scan failed: {}", english(err.as_ref())),
+                    Err(err) => eprintln!("Library scan failed: {err}"),
+                }
                 if let Some(entry) = state_clone.jobs.lock().unwrap().get_mut(&id) {
                     entry.state = "done".into();
                     entry.phase = "done".into();
@@ -107,9 +123,14 @@ pub(crate) async fn start_sync(
                 }
             }
             Err(err) => {
-                let _ = state_clone
+                let text = english(err.as_ref());
+                eprintln!("Sync of playlist {:?} failed: {text}", playlist.name);
+                let saved = state_clone
                     .store
                     .record_sync(id, "error", Some(&err.to_string()));
+                if let Err(err) = saved {
+                    eprintln!("Cannot save the sync status: {err}");
+                }
                 if let Some(entry) = state_clone.jobs.lock().unwrap().get_mut(&id) {
                     entry.state = "error".into();
                     entry.phase = "error".into();

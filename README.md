@@ -132,6 +132,9 @@ To use another port, for example 8080, change `SOUNDSAVE_PORT` and start the
 container again. To listen on one address only, for example the VPN address, set
 `SOUNDSAVE_BIND_ADDR`.
 
+`docker logs -t soundmini` shows the requests of the apps, the library scans and
+the errors. Docker keeps up to 30 MB of this log.
+
 Over plain HTTP the player works in the browser, but browsers install a PWA and
 keep tracks offline only over HTTPS or on `localhost`.
 

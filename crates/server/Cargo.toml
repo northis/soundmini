@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 soundmini-core = { path = "../core" }
+soundmini-platform = { path = "../platform" }
 axum = { version = "0.7", features = ["macros"] }
 tokio.workspace = true
 serde.workspace = true
