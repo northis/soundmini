@@ -7,19 +7,27 @@ use lofty::config::WriteOptions;
 use lofty::file::FileType;
 use lofty::file::{TaggedFile, TaggedFileExt};
 use lofty::id3::v2::{Frame, Id3v2Tag, UrlLinkFrame};
-use lofty::picture::PictureType;
+use lofty::picture::{Picture, PictureType};
 use lofty::prelude::*;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 use std::path::Path;
 
 /// `push`, unlike `insert_text`, keeps the artists added before.
 fn set_artists(tag: &mut Tag, artists: &[String]) {
-    tag.remove_key(&ItemKey::TrackArtist);
+    tag.remove_key(ItemKey::TrackArtist);
     for artist in artists {
         tag.push(TagItem::new(
             ItemKey::TrackArtist,
             ItemValue::Text(artist.clone()),
         ));
+    }
+}
+
+/// ID3v2 has a field only for lyrics without time codes.
+fn lyrics_key(tag: &Tag) -> ItemKey {
+    match tag.tag_type() {
+        TagType::Id3v2 => ItemKey::UnsyncLyrics,
+        _ => ItemKey::Lyrics,
     }
 }
 
@@ -65,7 +73,7 @@ pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
             tag.insert_text(ItemKey::AudioFileUrl, spec.url.clone());
         }
         if let Some(lyrics) = &spec.lyrics {
-            tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+            tag.insert_text(lyrics_key(tag), lyrics.clone());
         }
         if let Some((bytes, mime)) = &spec.cover {
             let mime_type = if mime.contains("png") {
@@ -73,12 +81,10 @@ pub fn apply_sync_tags(path: &Path, spec: &TagSpec) -> Result<()> {
             } else {
                 lofty::picture::MimeType::Jpeg
             };
-            let picture = lofty::picture::Picture::new_unchecked(
-                PictureType::CoverFront,
-                Some(mime_type),
-                None,
-                bytes.clone(),
-            );
+            let picture = Picture::unchecked(bytes.clone())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(mime_type)
+                .build();
             tag.push_picture(picture);
         }
     }
@@ -117,7 +123,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             changed = true;
         }
         if tag
-            .get_strings(&ItemKey::TrackArtist)
+            .get_strings(ItemKey::TrackArtist)
             .all(|a| a.trim().is_empty())
             && !spec.artists.is_empty()
         {
@@ -129,7 +135,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             changed = true;
         }
         if tag
-            .get_strings(&ItemKey::AlbumArtist)
+            .get_strings(ItemKey::AlbumArtist)
             .all(|a| a.trim().is_empty())
             && !spec.album_artists.is_empty()
         {
@@ -137,8 +143,8 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             changed = true;
         }
         if tag
-            .get_strings(&ItemKey::RecordingDate)
-            .chain(tag.get_strings(&ItemKey::Year))
+            .get_strings(ItemKey::RecordingDate)
+            .chain(tag.get_strings(ItemKey::Year))
             .all(|a| a.trim().is_empty())
         {
             if let Some(date) = &spec.date {
@@ -148,7 +154,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
         }
         if !is_mp3
             && tag
-                .get_strings(&ItemKey::AudioFileUrl)
+                .get_strings(ItemKey::AudioFileUrl)
                 .all(|a| a.trim().is_empty())
             && !spec.url.is_empty()
         {
@@ -156,11 +162,11 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
             changed = true;
         }
         if tag
-            .get_strings(&ItemKey::Lyrics)
+            .get_strings(lyrics_key(tag))
             .all(|a| a.trim().is_empty())
         {
             if let Some(lyrics) = &spec.lyrics {
-                tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+                tag.insert_text(lyrics_key(tag), lyrics.clone());
                 changed = true;
             }
         }
@@ -175,12 +181,12 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
                 } else {
                     lofty::picture::MimeType::Jpeg
                 };
-                tag.push_picture(lofty::picture::Picture::new_unchecked(
-                    PictureType::CoverFront,
-                    Some(mime_type),
-                    None,
-                    bytes.clone(),
-                ));
+                tag.push_picture(
+                    Picture::unchecked(bytes.clone())
+                        .pic_type(PictureType::CoverFront)
+                        .mime_type(mime_type)
+                        .build(),
+                );
                 changed = true;
             }
         }
@@ -189,7 +195,7 @@ pub fn update_missing_tags(path: &Path, spec: &TagSpec) -> Result<bool> {
         let has_woaf = tagged
             .primary_tag()
             .map(|t| {
-                t.get_strings(&ItemKey::AudioFileUrl)
+                t.get_strings(ItemKey::AudioFileUrl)
                     .any(|s| !s.trim().is_empty())
             })
             .unwrap_or(false);

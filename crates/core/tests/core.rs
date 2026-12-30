@@ -244,6 +244,17 @@ fn tracks_with_one_picture_share_the_cover() {
     assert_eq!(scanner.reconcile(false, false).unwrap().updated, 3);
     assert_eq!(hashes(), first);
     assert_eq!(scanner.reconcile(false, false).unwrap().updated, 0);
+
+    // An index with covers that an older version read wrong is repaired once.
+    assert!(!scanner.store.expire_old_tags().unwrap());
+    db.execute("DELETE FROM meta", []).unwrap();
+    db.execute("UPDATE tracks SET cover_hash = 'broken'", [])
+        .unwrap();
+    assert!(scanner.store.expire_old_tags().unwrap());
+    assert_eq!(scanner.reconcile(false, false).unwrap().updated, 4);
+    assert_eq!(hashes(), first);
+    assert!(!scanner.store.expire_old_tags().unwrap());
+    assert_eq!(scanner.reconcile(false, false).unwrap().updated, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -305,5 +316,103 @@ fn every_artist_of_a_track_is_kept() {
             "{ext}"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ID3v2.4 unsynchronisation: a zero after each `FF` that looks like a sync.
+fn unsynchronise(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, byte) in data.iter().enumerate() {
+        out.push(*byte);
+        let next = data.get(index + 1).copied().unwrap_or(0);
+        if *byte == 0xFF && (next == 0 || next >= 0xE0) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+// Catches: `FF 00` of a JPEG read as `FF`, which leaves a grey picture, and a
+// tag that becomes unreadable when the flag stays after a rewrite.
+#[test]
+fn an_unsynchronised_cover_is_read_and_rewritten_without_damage() {
+    use soundmini_core::metadata::{read_cover, read_library_metadata};
+
+    let dir = std::env::temp_dir().join(format!("soundmini-unsync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cover = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    for byte in 0..=255 {
+        cover.extend([0xFF, 0x00, byte, 0xFF, 0x00, 0x00]);
+    }
+    let synchsafe = |size: usize| [21, 14, 7, 0].map(|shift| (size >> shift) as u8 & 0x7F);
+    let mut audio = vec![0u8; 417];
+    audio[..3].copy_from_slice(&[0xFF, 0xFB, 0x90]);
+
+    for (tag_flag, frame_flag) in [(0x80, 0x02), (0x80, 0), (0, 0x02)] {
+        let mut frames = Vec::new();
+        let picture = [b"\0image/jpeg\0\x03\0", &cover[..]].concat();
+        for (id, content) in [(b"APIC", picture), (b"TIT2", b"\0Song".to_vec())] {
+            let content = unsynchronise(&content);
+            frames.extend(id);
+            frames.extend(synchsafe(content.len()));
+            frames.extend([0, frame_flag]);
+            frames.extend(content);
+        }
+        let mut file = vec![b'I', b'D', b'3', 4, 0, tag_flag];
+        file.extend(synchsafe(frames.len()));
+        file.extend(frames);
+        file.extend(audio.repeat(2));
+        let path = dir.join("1. X - Y.mp3");
+        std::fs::write(&path, file).unwrap();
+
+        for step in ["read", "rewritten"] {
+            let case = format!("{step}: tag {tag_flag:#x}, frame {frame_flag:#x}");
+            let (bytes, _) = read_cover(&path).unwrap().expect(&case);
+            assert!(bytes == cover, "{case}: other picture bytes");
+            assert_eq!(read_library_metadata(&path).title, "Song", "{case}");
+            soundmini_core::tags::tag_with_number(&path, 7).unwrap();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Catches: a FLAC cover that is lost because it is in an ID3 tag before the
+// stream, and the main tag of the file has none.
+#[test]
+fn a_cover_in_a_secondary_tag_is_found() {
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::{Tag, TagExt, TagType};
+    use soundmini_core::covers::sha256_hex;
+    use soundmini_core::metadata::{read_cover, read_library_metadata};
+
+    let dir = std::env::temp_dir().join(format!("soundmini-second-tag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("1. X - Y.flac");
+    let cover = b"\x89PNG\r\n\x1a\n picture".to_vec();
+    let mut id3 = Tag::new(TagType::Id3v2);
+    id3.push_picture(
+        Picture::unchecked(cover.clone())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(MimeType::Png)
+            .build(),
+    );
+    let mut file = Vec::new();
+    id3.dump_to(&mut file, WriteOptions::default()).unwrap();
+    // STREAMINFO: 44100 Hz, stereo, 16 bits.
+    let mut info = [0u8; 34];
+    info[10..14].copy_from_slice(&[0x0A, 0xC4, 0x42, 0xF0]);
+    file.extend(b"fLaC\0\0\0\x22");
+    file.extend(info);
+    // The last block: a Vorbis comment with one field.
+    file.extend(b"\x84\0\0\x16\0\0\0\0\x01\0\0\0\x0A\0\0\0TITLE=Song");
+    std::fs::write(&path, file).unwrap();
+
+    let meta = read_library_metadata(&path);
+    assert_eq!(meta.title, "Song");
+    assert_eq!(meta.cover_hash, Some(sha256_hex(&cover)));
+    assert_eq!(read_cover(&path).unwrap().unwrap().0, cover);
     let _ = std::fs::remove_dir_all(&dir);
 }

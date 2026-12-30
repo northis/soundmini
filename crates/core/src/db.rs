@@ -5,6 +5,10 @@ use std::path::Path;
 
 pub const SCHEMA_VERSION: i64 = 3;
 
+/// Increase it when the same file gives other tags or another cover than before.
+/// It is not a part of the schema: an older image can still open the database.
+const TAG_READER_VERSION: &str = "2";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS playlists (
     id INTEGER PRIMARY KEY,
@@ -196,6 +200,13 @@ impl LibraryStore {
             if version < 2 {
                 conn.execute("UPDATE tracks SET mtime_ns = -1", [])?;
             }
+            if version == 0 {
+                // A new index: the first scan already reads the files the current way.
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('tag_reader', ?)",
+                    params![TAG_READER_VERSION],
+                )?;
+            }
             conn.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         }
         conn.execute(
@@ -203,6 +214,28 @@ impl LibraryStore {
             [],
         )?;
         Ok(())
+    }
+
+    /// Mark all tracks for a new read of their files when an older version filled
+    /// the index. Returns true when the next scan has this work.
+    pub fn expire_old_tags(&self) -> anyhow::Result<bool> {
+        let mut conn = connect(&self.path)?;
+        let transaction = conn.transaction()?;
+        let current: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'tag_reader' AND value = ?)",
+            params![TAG_READER_VERSION],
+            |r| r.get(0),
+        )?;
+        if current {
+            return Ok(false);
+        }
+        let expired = transaction.execute("UPDATE tracks SET mtime_ns = -1", [])?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('tag_reader', ?)",
+            params![TAG_READER_VERSION],
+        )?;
+        transaction.commit()?;
+        Ok(expired > 0)
     }
 
     pub fn list_playlists(&self, include_missing: bool) -> anyhow::Result<Vec<PlaylistRow>> {

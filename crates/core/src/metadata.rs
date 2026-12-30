@@ -1,9 +1,10 @@
 //! Metadata extraction from audio files (tags and audio properties).
 
-use anyhow::{anyhow, Result};
-use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::picture::PictureType;
+use anyhow::Result;
+use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
+use lofty::picture::{Picture, PictureType};
 use lofty::tag::{ItemKey, Tag};
+use soundmini_platform::os_error::english;
 use std::path::Path;
 
 pub const LIBRARY_EXTENSIONS: &[&str] = &[
@@ -143,7 +144,7 @@ fn year_from_date(value: &str) -> Option<i64> {
 
 fn tag_text(tag: &Tag, keys: &[ItemKey]) -> Option<String> {
     for key in keys {
-        if let Some(item) = tag.get(key) {
+        if let Some(item) = tag.get(*key) {
             if let Some(text) = item.value().text() {
                 if !text.trim().is_empty() {
                     return Some(text.to_string());
@@ -195,7 +196,9 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
         .unwrap_or_else(|| "UNKNOWN".to_string());
     let mut cover_hash = None;
 
-    if let Ok(tagged) = lofty::read_from_path(path) {
+    let tagged = lofty::read_from_path(path)
+        .inspect_err(|err| eprintln!("Cannot read tags of {}: {}", path.display(), english(err)));
+    if let Ok(tagged) = tagged {
         let props = tagged.properties();
         let dur = props.duration();
         if dur.as_secs_f64() > 0.0 {
@@ -216,11 +219,11 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
             if let Some(t) = tag_text(tag, &[ItemKey::TrackTitle]) {
                 title = t.trim().to_string();
             }
-            for item in tag.get_strings(&ItemKey::TrackArtist) {
+            for item in tag.get_strings(ItemKey::TrackArtist) {
                 artists.push(item.to_string());
             }
             if artists.is_empty() {
-                for item in tag.get_strings(&ItemKey::AlbumArtist) {
+                for item in tag.get_strings(ItemKey::AlbumArtist) {
                     artists.push(item.to_string());
                 }
             }
@@ -230,8 +233,8 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
             if let Some(d) = tag_text(tag, &[ItemKey::RecordingDate, ItemKey::Year]) {
                 year = year_from_date(&d);
             }
-            cover_hash = front_cover(tag).map(|p| crate::covers::sha256_hex(p.data()));
         }
+        cover_hash = front_cover(&tagged).map(|p| crate::covers::sha256_hex(p.data()));
     }
 
     if title.is_empty() {
@@ -258,18 +261,18 @@ pub fn read_library_metadata(path: &Path) -> LibraryMetadata {
     }
 }
 
-fn front_cover(tag: &lofty::tag::Tag) -> Option<&lofty::picture::Picture> {
-    let pictures = tag.pictures().iter();
-    pictures.min_by_key(|p| p.pic_type() != PictureType::CoverFront)
+/// The front cover, else any picture. The main tag comes first, but a file may
+/// keep the picture only in another tag.
+fn front_cover(tagged: &TaggedFile) -> Option<&Picture> {
+    let tags = tagged.primary_tag().into_iter().chain(tagged.tags());
+    tags.flat_map(|tag| tag.pictures())
+        .min_by_key(|p| p.pic_type() != PictureType::CoverFront)
 }
 
 /// Read the front cover picture bytes from an audio file.
 pub fn read_cover(path: &Path) -> Result<Option<(Vec<u8>, Option<String>)>> {
-    let tagged = lofty::read_from_path(path).map_err(|e| anyhow!("{e}"))?;
-    let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) else {
-        return Ok(None);
-    };
-    let Some(pic) = front_cover(tag) else {
+    let tagged = lofty::read_from_path(path)?;
+    let Some(pic) = front_cover(&tagged) else {
         return Ok(None);
     };
     let mime = pic.mime_type().map(|m| m.to_string());

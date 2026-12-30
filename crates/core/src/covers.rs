@@ -3,6 +3,7 @@
 use crate::metadata::read_cover;
 use anyhow::Result;
 use image::imageops::FilterType;
+use soundmini_platform::os_error::english;
 use std::path::{Path, PathBuf};
 
 pub const COVER_CACHE_VERSION: i64 = 3;
@@ -217,8 +218,15 @@ impl CoverCache {
         }
         let (bytes, mime) = match read_cover(audio_path) {
             Ok(Some(v)) => v,
-            Ok(None) => return None,
-            Err(_) => return None,
+            Ok(None) => {
+                eprintln!("No embedded cover in {}", audio_path.display());
+                return None;
+            }
+            Err(err) => {
+                let err = english(err.as_ref());
+                eprintln!("Cannot read the cover of {}: {err}", audio_path.display());
+                return None;
+            }
         };
         let hash = sha256_hex(&bytes);
         let key = cover_content_key(&scope, &hash);
@@ -235,7 +243,16 @@ impl CoverCache {
                 media_type: media.to_string(),
                 cover_hash: hash,
             }),
-            Err(_) => None,
+            Err(err) => {
+                eprintln!(
+                    "Cannot prepare the cover of {} ({} bytes, {}): {}",
+                    audio_path.display(),
+                    bytes.len(),
+                    mime.as_deref().unwrap_or("unknown type"),
+                    english(err.as_ref())
+                );
+                None
+            }
         }
     }
 
