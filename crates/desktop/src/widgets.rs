@@ -153,8 +153,8 @@ pub fn button_width(paint: &Paint, labels: &[&str], font_size: f32, min: f32) ->
     widths.fold(min, f32::max).ceil()
 }
 
-/// Draw a horizontal slider filled to *ratio* (0..1).
-pub fn slider(paint: &Paint, palette: &Palette, rect: Rect, ratio: f32, state: State) {
+/// Draw a horizontal slider filled to *ratio* (0..1), over a pale fill to *loaded*.
+pub fn slider(paint: &Paint, palette: &Palette, rect: Rect, ratio: f32, loaded: f32, state: State) {
     let (half, thumb) = match state {
         State::Disabled => (2.0, 0.0),
         State::Normal => (2.0, 6.0),
@@ -169,6 +169,11 @@ pub fn slider(paint: &Paint, palette: &Palette, rect: Rect, ratio: f32, state: S
     );
     if state == State::Disabled {
         return;
+    }
+    if loaded > 0.0 {
+        let end = rect.l + rect.w() * loaded.min(1.0);
+        let pale = Color::lerp(palette.track, palette.accent, 0.35);
+        paint.fill_round(Rect::new(rect.l, mid - half, end, mid + half), half, pale);
     }
     let x = rect.l + rect.w() * ratio.clamp(0.0, 1.0);
     let color = if state == State::Pressed {

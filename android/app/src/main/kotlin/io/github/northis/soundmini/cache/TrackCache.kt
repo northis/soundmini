@@ -12,13 +12,33 @@ class NotNeededException : IOException("not needed any more")
 class TrackCache(private val dir: File) {
     private val locks = ConcurrentHashMap<String, Any>()
 
+    /** Loaded part (0..1) of the files that this process has seen, for the main thread. */
+    private val loaded = ConcurrentHashMap<String, Float>()
+
     /** Delete what a killed process did not finish. Call it before any download. */
     fun deleteLeftovers() {
         dir.listFiles { file -> file.name.endsWith(PART) }?.forEach { it.delete() }
     }
 
     /** The file of [track], or null when it is not on the disk. */
-    fun find(track: Track): File? = file(track).takeIf { it.isFile }
+    fun find(track: Track): File? {
+        val file = file(track)
+        if (file.isFile) {
+            loaded[file.name] = 1f
+            return file
+        }
+        loaded.remove(file.name, 1f)
+        return null
+    }
+
+    /** Loaded part (0..1) of [track], or null when nothing is known. Does not use the disk. */
+    fun loaded(track: Track): Float? = loaded[file(track).name]
+
+    /** A running download of [track] has this [part] (0..1). */
+    fun report(track: Track, part: Float) {
+        // The whole file counts only after its rename.
+        loaded[file(track).name] = part.coerceAtMost(0.99f)
+    }
 
     /**
      * The file of [track], after [download] when it is not on the disk yet. Two
@@ -29,6 +49,7 @@ class TrackCache(private val dir: File) {
         synchronized(locks.computeIfAbsent(file.name) { Any() }) {
             if (file.isFile) {
                 file.setLastModified(System.currentTimeMillis())
+                loaded[file.name] = 1f
                 return file
             }
             dir.mkdirs()
@@ -36,6 +57,10 @@ class TrackCache(private val dir: File) {
             try {
                 download(part)
                 if (!part.renameTo(file)) throw IOException("cannot store the track")
+                loaded[file.name] = 1f
+            } catch (error: Throwable) {
+                loaded.remove(file.name)
+                throw error
             } finally {
                 part.delete()
             }
@@ -54,7 +79,10 @@ class TrackCache(private val dir: File) {
         val names = keep.map { file(it).name }.toSet()
         val files = dir.listFiles { file -> !file.name.endsWith(PART) }.orEmpty()
             .map { CachedFile(it.name, it.length(), it.lastModified()) }
-        surplus(files, limit, names).forEach { dir.resolve(it).delete() }
+        surplus(files, limit, names).forEach {
+            dir.resolve(it).delete()
+            loaded.remove(it)
+        }
     }
 
     /** The URL names the playlist, the track and the version of its file, as in `api.rs`. */

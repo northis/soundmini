@@ -144,7 +144,7 @@ impl App {
                     self.toast(tf("update.download_failed", &[("error", &err)]));
                 }
                 Job::CacheDone(track, result) => {
-                    self.player.end_download();
+                    self.player.end_download(track.id);
                     if let Err(err) = result {
                         let reason = english(err.as_ref());
                         crate::log::write(&format!(

@@ -122,8 +122,15 @@ impl Player {
         self.downloading.replace(track) != Some(track)
     }
 
-    pub(super) fn end_download(&mut self) {
-        self.downloading = None;
+    pub(super) fn is_downloading(&self, track: i64) -> bool {
+        self.downloading == Some(track)
+    }
+
+    /// A download of another track can still run.
+    pub(super) fn end_download(&mut self, track: i64) {
+        if self.is_downloading(track) {
+            self.downloading = None;
+        }
     }
 }
 
@@ -169,7 +176,10 @@ mod tests {
         assert!(player.begin_download(7));
         assert!(!player.begin_download(7));
         assert!(player.begin_download(8));
-        player.end_download();
+        // The first download ends later than the second one starts.
+        player.end_download(7);
+        assert!(player.is_downloading(8));
+        player.end_download(8);
         assert!(player.begin_download(8));
     }
 }

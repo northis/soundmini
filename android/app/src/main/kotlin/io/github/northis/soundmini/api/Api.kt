@@ -32,25 +32,25 @@ class Api(private val baseUrl: String, private val token: () -> String?) {
 
     fun syncStatus(playlistId: Long): SyncJob = parseSync(text("/api/playlists/$playlistId/sync"))
 
-    /** Write the whole track to [target]. [checkpoint] can stop it with an exception. */
-    fun downloadAudio(audioUrl: String, target: File, checkpoint: () -> Unit) {
+    /** Write the whole track to [target]. [checkpoint] gets the loaded part (0..1) and can stop it with an exception. */
+    fun downloadAudio(audioUrl: String, target: File, checkpoint: (Float) -> Unit) {
         val separator = if ('?' in audioUrl) '&' else '?'
         open("$audioUrl${separator}download=1") { connection ->
             if (connection.contentType?.startsWith("audio/") != true) {
                 throw ServerException("unexpected content type: ${connection.contentType}")
             }
+            val expected = connection.contentLengthLong
             var size = 0L
             target.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
-                    checkpoint()
+                    checkpoint(if (expected > 0) size.toFloat() / expected else 0f)
                     val count = connection.inputStream.read(buffer)
                     if (count < 0) break
                     output.write(buffer, 0, count)
                     size += count
                 }
             }
-            val expected = connection.contentLengthLong
             if (expected >= 0 && size != expected) throw IOException("got $size of $expected bytes")
         }
     }

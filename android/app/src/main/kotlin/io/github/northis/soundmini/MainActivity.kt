@@ -275,7 +275,10 @@ class MainActivity : Screen() {
         val tracks = adapter.tracks
         worker.execute {
             val cached = tracks.filter { app.cache.find(it) != null }.map { it.id }.toSet()
-            runOnUiThread { if (tracks === adapter.tracks) adapter.cached = cached }
+            runOnUiThread {
+                if (tracks === adapter.tracks) adapter.cached = cached
+                bar.refresh()
+            }
         }
     }
 

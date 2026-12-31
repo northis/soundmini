@@ -79,7 +79,8 @@ class PlayerActivity : Screen() {
             seek.removeCallbacks(this)
             val state = state ?: return
             if (!dragged) seek.progress = state.positionAt(SystemClock.elapsedRealtime())
-            if (state.wanted) seek.postDelayed(this, TICK)
+            val loading = seek.showLoaded(app.cache.loaded(state.track))
+            if (state.wanted || loading) seek.postDelayed(this, TICK)
         }
     }
 

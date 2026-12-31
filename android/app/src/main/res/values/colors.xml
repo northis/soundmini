@@ -12,5 +12,7 @@
     <color name="accent_soft">#1A7C3AED</color>
     <color name="on_accent">#FFFFFF</color>
     <color name="track">#E4E4E7</color>
+    <!-- 35 % of the accent on the track, as in widgets.rs. -->
+    <color name="loaded">#C0A9E9</color>
     <color name="danger">#B91C1C</color>
 </resources>

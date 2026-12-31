@@ -27,6 +27,21 @@ impl App {
             .position(self.config.playback(self.catalog.playlist_id()))
     }
 
+    /// How much (0..1) of the current track is on the disk.
+    pub(super) fn loaded_ratio(&self) -> f32 {
+        let Some(track) = self.current() else {
+            return 0.0;
+        };
+        let file = self.cache_path_for(&track);
+        if file.is_file() {
+            1.0
+        } else if self.player.is_downloading(track.id) {
+            crate::api::downloaded_ratio(&file, track.size_bytes)
+        } else {
+            0.0
+        }
+    }
+
     pub(super) fn seek_to(&mut self, at: f64) {
         let Some(track) = self.current() else { return };
         let at = at.clamp(0.0, self.duration());

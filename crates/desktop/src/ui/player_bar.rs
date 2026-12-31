@@ -124,7 +124,7 @@ impl App {
         };
         let can_seek = self.player.track().is_some() && duration > 0.0;
         let state = self.control_state("seek", can_seek);
-        widgets::slider(&self.paint, &p, seek, ratio, state);
+        widgets::slider(&self.paint, &p, seek, ratio, self.loaded_ratio(), state);
         if can_seek {
             self.layout.buttons.insert("seek", seek);
         }
@@ -139,7 +139,7 @@ impl App {
             self.config.volume
         };
         let state = self.control_state("volume", true);
-        widgets::slider(&self.paint, &p, volume, level, state);
+        widgets::slider(&self.paint, &p, volume, level, 0.0, state);
         self.layout.buttons.insert("volume", volume);
         let speaker = if self.is_muted() {
             icon::MUTE

@@ -231,7 +231,7 @@ impl Api {
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = dest.with_extension("part");
+        let tmp = part_path(dest);
         let mut file = std::fs::File::create(&tmp)?;
         let mut buffer = [0u8; 64 * 1024];
         let mut total = 0u64;
@@ -275,6 +275,17 @@ fn check_status(response: &reqwest::blocking::Response) -> Result<()> {
 pub fn cache_path(track: &Track) -> Result<PathBuf> {
     let name = url_file_name(&track.audio_url);
     Ok(crate::paths::cache_dir()?.join(format!("{name}.audio")))
+}
+
+/// Where a track is until its download ends.
+fn part_path(dest: &Path) -> PathBuf {
+    dest.with_extension("part")
+}
+
+/// How much (0..1) of a file of *size* bytes the running download to *dest* has.
+pub fn downloaded_ratio(dest: &Path, size: u64) -> f32 {
+    let done = std::fs::metadata(part_path(dest)).map_or(0, |meta| meta.len());
+    (done as f64 / size.max(1) as f64).min(1.0) as f32
 }
 
 /// A server URL as a file name without an extension.
@@ -381,6 +392,19 @@ mod tests {
         clear_cache(&dir).unwrap();
         assert_eq!(cache_usage(&dir), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_downloaded_part_grows_from_nothing_to_the_whole_file() {
+        let name = format!("smp-part-{}.audio", std::process::id());
+        let dest = std::env::temp_dir().join(name);
+        assert_eq!(downloaded_ratio(&dest, 200), 0.0);
+        std::fs::write(part_path(&dest), [0u8; 50]).unwrap();
+        assert_eq!(downloaded_ratio(&dest, 200), 0.25);
+        // The index can be older than the file, or without a size.
+        assert_eq!(downloaded_ratio(&dest, 10), 1.0);
+        assert_eq!(downloaded_ratio(&dest, 0), 1.0);
+        std::fs::remove_file(part_path(&dest)).unwrap();
     }
 
     #[test]

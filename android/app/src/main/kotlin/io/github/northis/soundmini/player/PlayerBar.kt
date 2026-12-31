@@ -40,6 +40,11 @@ internal class PlayerBar(private val view: View, private val app: App) {
         tick.run()
     }
 
+    /** The disk was read after [show]. */
+    fun refresh() {
+        state?.let { progress.showLoaded(app.cache.loaded(it.track)) }
+    }
+
     fun stop() {
         view.removeCallbacks(tick)
     }
@@ -49,12 +54,19 @@ internal class PlayerBar(private val view: View, private val app: App) {
             view.removeCallbacks(this)
             val state = state ?: return
             progress.progress = state.positionAt(SystemClock.elapsedRealtime())
-            if (state.wanted) view.postDelayed(this, TICK)
+            val loading = progress.showLoaded(app.cache.loaded(state.track))
+            if (state.wanted || loading) view.postDelayed(this, TICK)
         }
     }
 }
 
 internal const val TICK = 500L
+
+/** Mark the loaded [part] (0..1) of the track. True while it can still grow. */
+internal fun ProgressBar.showLoaded(part: Float?): Boolean {
+    secondaryProgress = (max * (part ?: 0f)).toInt()
+    return part != null && part < 1f
+}
 
 internal fun ImageButton.showPlay(wanted: Boolean) {
     setImageResource(if (wanted) R.drawable.ic_pause else R.drawable.ic_play)

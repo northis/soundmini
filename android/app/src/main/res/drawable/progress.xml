@@ -3,6 +3,11 @@
     <item android:id="@android:id/background">
         <color android:color="@color/track" />
     </item>
+    <item android:id="@android:id/secondaryProgress">
+        <clip>
+            <color android:color="@color/loaded" />
+        </clip>
+    </item>
     <item android:id="@android:id/progress">
         <clip>
             <color android:color="@color/accent" />

@@ -48,6 +48,35 @@ class TrackCacheTest {
         assertEquals(3, cache.size())
     }
 
+    // Catches: a bar that stays half full, or full after the file is gone.
+    @Test
+    fun `the loaded part follows the download and the file`() {
+        val cache = TrackCache(temp.root)
+        val track = track("a")
+        assertNull(cache.loaded(track))
+        cache.fetch(track) {
+            it.writeText("half")
+            cache.report(track, 0.5f)
+            assertNull(cache.find(track))
+            assertEquals(0.5f, cache.loaded(track))
+        }
+        assertEquals(1f, cache.loaded(track))
+        cache.clear()
+        assertNull(cache.loaded(track))
+        assertThrows(IOException::class.java) {
+            cache.fetch(track) {
+                cache.report(track, 0.5f)
+                throw IOException("lost")
+            }
+        }
+        assertNull(cache.loaded(track))
+        // A new process finds the file of the old one.
+        cache.fetch(track) { it.writeText("whole") }
+        val restarted = TrackCache(temp.root)
+        restarted.find(track)
+        assertEquals(1f, restarted.loaded(track))
+    }
+
     // Catches: half a track taken for a whole one after a broken connection.
     @Test
     fun `a broken download leaves nothing`() {

@@ -33,7 +33,10 @@ internal class TrackDownloads(
     fun fetch(track: Track): File {
         val api = api ?: throw IOException("no server")
         return app.cache.fetch(track) { file ->
-            api.downloadAudio(track.audioUrl, file) { if (track !in needed) throw NotNeededException() }
+            api.downloadAudio(track.audioUrl, file) { loaded ->
+                if (track !in needed) throw NotNeededException()
+                app.cache.report(track, loaded)
+            }
         }
     }
 
